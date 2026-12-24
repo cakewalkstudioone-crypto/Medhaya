@@ -25,19 +25,22 @@ export const ONE_V_ONE_WIN_SCORE = 5;
 export const ONE_V_ONE_MAX_QUESTIONS = 10;
 
 /** 複数人ルームルール */
-export const MULTI_QUESTION_COUNTS = [5, 7, 10] as const;
+export const MULTI_QUESTION_COUNTS = [5, 10] as const;
 export const MIN_MULTI_PLAYERS = 2;
 export const MAX_MULTI_PLAYERS = 6;
 
-/** PvEルール */
-export const PVE_QUESTION_COUNTS = [5, 7, 10] as const;
+/** PvE・任意出題数ルール */
+export const PVE_QUESTION_COUNTS = [5, 10] as const;
 export const PVE_DEFAULT_QUESTIONS = 5;
+export const MIN_CUSTOM_QUESTIONS = 1;
+export const MAX_CUSTOM_QUESTIONS = 100;
 
-/** マッチングルール */
+/** マッチングルール（8秒経過でレート差を無視して全プレイヤーとマッチ） */
 export const MATCHMAKING_INITIAL_RANGE = 300;
 export const MATCHMAKING_EXPAND_INTERVAL_MS = 5000;
 export const MATCHMAKING_EXPAND_STEP = 150;
-export const MATCHMAKING_TIMEOUT_MS = 20000;
+export const MATCHMAKING_ANY_RATING_AFTER_MS = 8000;
+export const MATCHMAKING_TIMEOUT_MS = 30000;
 
 /** 切断不戦勝判定時間（ミリ秒） */
 export const DISCONNECT_FORFEIT_MS = 10000;
@@ -98,10 +101,22 @@ export function getRankByRating(rating: number): RankTier {
 export interface CpuSpeedProfile {
   id: CpuSpeedId;
   label: string;
+  /** セットアップ画面で表示する強さの目安 */
+  subtitle: string;
+  /** trueの場合、必ず問題文の全文表示後まで待ってから押下する */
+  forceFullText: boolean;
   /** trigger_word末尾からの反応オフセット文字数（最小） */
   triggerOffsetMin: number;
   /** trigger_word末尾からの反応オフセット文字数（最大） */
   triggerOffsetMax: number;
+  /** trigger_word末尾より最大何文字手前まで先読み押下を許可するか */
+  maxLeadBeforeTrigger: number;
+  /** 全文表示後に押す場合の追加シンキング時間（最小・ミリ秒） */
+  postFullTextDelayMinMs: number;
+  /** 全文表示後に押す場合の追加シンキング時間（最大・ミリ秒） */
+  postFullTextDelayMaxMs: number;
+  /** プレイヤー誤答後の問題再開時にCPUが押し直すまでの間（ミリ秒） */
+  resumeDelayMs: number;
   /** パネルを1文字押す間隔（ミリ秒） */
   tapIntervalMs: number;
   /** ひっかけ誤答を起こす確率（0〜1） */
@@ -111,27 +126,45 @@ export interface CpuSpeedProfile {
 export const CPU_SPEED_PROFILES: Record<CpuSpeedId, CpuSpeedProfile> = {
   slow: {
     id: 'slow',
-    label: 'ゆっくり',
-    triggerOffsetMin: 10,
-    triggerOffsetMax: 24,
-    tapIntervalMs: 1100,
-    mistakeProbability: 0.25,
+    label: '医学生',
+    subtitle: '全文読んでから・ゆっくり',
+    forceFullText: true,
+    triggerOffsetMin: 30,
+    triggerOffsetMax: 50,
+    maxLeadBeforeTrigger: 0,
+    postFullTextDelayMinMs: 2200,
+    postFullTextDelayMaxMs: 3800,
+    resumeDelayMs: 1600,
+    tapIntervalMs: 1750,
+    mistakeProbability: 0.38,
   },
   normal: {
     id: 'normal',
-    label: 'ふつう',
+    label: '研修医',
+    subtitle: '確定語の後・標準',
+    forceFullText: false,
     triggerOffsetMin: 4,
-    triggerOffsetMax: 14,
-    tapIntervalMs: 750,
-    mistakeProbability: 0.16,
+    triggerOffsetMax: 12,
+    maxLeadBeforeTrigger: 0,
+    postFullTextDelayMinMs: 350,
+    postFullTextDelayMaxMs: 850,
+    resumeDelayMs: 550,
+    tapIntervalMs: 680,
+    mistakeProbability: 0.15,
   },
   fast: {
     id: 'fast',
-    label: 'はやい',
-    triggerOffsetMin: -1,
-    triggerOffsetMax: 6,
-    tapIntervalMs: 520,
-    mistakeProbability: 0.1,
+    label: '教授',
+    subtitle: '先読み即押し・爆速',
+    forceFullText: false,
+    triggerOffsetMin: -12,
+    triggerOffsetMax: -4,
+    maxLeadBeforeTrigger: 12,
+    postFullTextDelayMinMs: 0,
+    postFullTextDelayMaxMs: 0,
+    resumeDelayMs: 120,
+    tapIntervalMs: 190,
+    mistakeProbability: 0.03,
   },
 };
 
