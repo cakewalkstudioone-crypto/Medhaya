@@ -1,4 +1,5 @@
 import {
+  type DatabaseReference,
   get,
   onDisconnect,
   onValue,
@@ -29,7 +30,7 @@ export interface MatchmakingQueueEntry {
 }
 
 /**
- * 経過時間に応じた段階的な許容レート幅を返す（初期±300 → 5秒ごとに+150拡大）
+- 経過時間に応じた段階的な許容レート幅を返す（初期±300 → 5秒ごとに+150拡大）
  */
 export function getMatchmakingRatingRange(elapsedMs: number): number {
   const safeElapsed = Math.max(0, elapsedMs);
@@ -38,15 +39,15 @@ export function getMatchmakingRatingRange(elapsedMs: number): number {
 }
 
 /**
- * 一定時間以上経過して「レート無視（全レート帯）」モードに入っているか判定する
+- 一定時間以上経過して「レート無視（全レート帯）」モードに入っているか判定する
  */
 export function isAnyRatingMatchmaking(elapsedMs: number): boolean {
   return Math.max(0, elapsedMs) >= MATCHMAKING_ANY_RATING_AFTER_MS;
 }
 
 /**
- * 実マッチ判定に使う許容レート幅を返す。
- * MATCHMAKING_ANY_RATING_AFTER_MS（8秒）以降は Infinity（レート無視）となる。
+- 実マッチ判定に使う許容レート幅を返す。
+- MATCHMAKING_ANY_RATING_AFTER_MS（8秒）以降は Infinity（レート無視）となる。
  */
 export function getEffectiveMatchmakingRatingRange(elapsedMs: number): number {
   if (isAnyRatingMatchmaking(elapsedMs)) {
@@ -72,7 +73,42 @@ function parseQueueEntry(uid: string, raw: unknown): MatchmakingQueueEntry | nul
 }
 
 /**
- * RTDBマッチングキューへ参加し、切断時は自動削除（onDisconnect）を登録する
+- 未購読パスの runTransaction で初回 current === null による空振り中断を防ぐため、
+- 一時的に onValue でサーバー値をローカルキャッシュへ同期してからトランザクションを実行する。
+ */
+async function runTransactionWithSyncedCache<T>(
+  targetRef: DatabaseReference,
+  updateFn: (current: unknown) => T | undefined,
+) {
+  let unsubscribe: (() => void) | null = null;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    unsubscribe = onValue(
+      targetRef,
+      () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      },
+    );
+  });
+
+  try {
+    return await runTransaction(targetRef, updateFn, { applyLocally: false });
+  } finally {
+    unsubscribe?.();
+  }
+}
+
+/**
+- RTDBマッチングキューへ参加し、切断時は自動削除（onDisconnect）を登録する
  */
 export async function enterMatchmakingQueue(identity: RoomPlayerIdentity): Promise<void> {
   const rtdb = requireRtdb();
@@ -100,7 +136,7 @@ export async function leaveMatchmakingQueue(uid: string): Promise<void> {
 }
 
 /**
- * 自分のキューエントリを監視し、相手側からペアリングされた roomId を受け取る
+- 自分のキューエントリを監視し、相手側からペアリングされた roomId を受け取る
  */
 export function subscribeOwnMatchmakingEntry(
   uid: string,
@@ -118,15 +154,16 @@ export function subscribeOwnMatchmakingEntry(
 }
 
 /**
- * 近いレートの待機ユーザーを探索し、トランザクションで二重マッチを防ぎつつルームを生成する。
- * 自分または相手のどちらかが一定時間以上待機している場合はレート差を無視してペアリングする。
- * 対称デッドロックを避けるため、UIDの辞書順で小さい側がペアリングを開始する。
+- 近いレートの待機ユーザーを探索し、トランザクションで二重マッチを防ぎつつルームを生成する。
+- 自分または相手のどちらかが一定時間以上待機している場合はレート差を無視してペアリングする。
+- 対称デッドロックを避けるため、UIDの辞書順で小さい側がペアリングを開始する。
  */
 export async function tryPairInMatchmaking(
   me: RoomPlayerIdentity,
   allowedRange: number,
   allQuestions: readonly Question[],
   serverNowMs: number,
+  onClaimRoomId?: (roomId: string | null) => void,
 ): Promise<string | null> {
   const rtdb = requireRtdb();
   const queueSnap = await get(ref(rtdb, 'matchmakingQueue'));
@@ -139,8 +176,8 @@ export async function tryPairInMatchmaking(
     if (uid === me.uid) continue;
     const entry = parseQueueEntry(uid, val);
     if (!entry || entry.status !== 'waiting') continue;
-    // 45秒以上古いゴースト残骸は除外
-    if (entry.joinedAt > 0 && serverNowMs - entry.joinedAt > 45_000) continue;
+    // 60秒以上古いゴースト残骸は除外
+    if (entry.joinedAt > 0 && serverNowMs - entry.joinedAt > 60_000) continue;
 
     // 自分または相手の待機時間に応じて許容範囲を拡大（8秒以降は Infinity でレート無視）
     const peerElapsedMs = entry.joinedAt > 0 ? Math.max(0, serverNowMs - entry.joinedAt) : 0;
@@ -164,66 +201,10 @@ export async function tryPairInMatchmaking(
 
   for (const peer of candidates) {
     const newRoomId = generateRoomId();
+    onClaimRoomId?.(newRoomId);
 
-    // 1. まず自分のエントリを waiting -> matched にロック
-    const myRef = ref(rtdb, `matchmakingQueue/${me.uid}`);
-    const myClaim = await runTransaction(
-      myRef,
-      (current: unknown) => {
-        if (!current || typeof current !== 'object') return undefined;
-        const obj = current as Record<string, unknown>;
-        if (obj.status !== 'waiting') return undefined;
-        return {
-          ...obj,
-          status: 'matched',
-          roomId: newRoomId,
-        };
-      },
-      { applyLocally: false },
-    );
-
-    if (!myClaim.committed) {
-      return null;
-    }
-
-    // 2. 相手のエントリを waiting -> matched にロック
-    const peerRef = ref(rtdb, `matchmakingQueue/${peer.uid}`);
-    const peerClaim = await runTransaction(
-      peerRef,
-      (current: unknown) => {
-        if (!current || typeof current !== 'object') return undefined;
-        const obj = current as Record<string, unknown>;
-        if (obj.status !== 'waiting') return undefined;
-        return {
-          ...obj,
-          status: 'matched',
-          roomId: newRoomId,
-        };
-      },
-      { applyLocally: false },
-    );
-
-    if (!peerClaim.committed) {
-      // 相手が既に他とマッチ or キャンセルした場合は自分を waiting へ戻す
-      await runTransaction(
-        myRef,
-        (current: unknown) => {
-          if (!current || typeof current !== 'object') return undefined;
-          const obj = current as Record<string, unknown>;
-          if (obj.roomId !== newRoomId) return undefined;
-          return {
-            ...obj,
-            status: 'waiting',
-            roomId: null,
-          };
-        },
-        { applyLocally: false },
-      );
-      continue;
-    }
-
-    // 3. 両方ロック成功後にルームを作成
     try {
+      // 1. 先にルームを作成しておく（どちらの端末が遷移しても部屋が確実に存在する状態にする）
       await create1v1Room(
         newRoomId,
         me,
@@ -235,11 +216,41 @@ export async function tryPairInMatchmaking(
         },
         allQuestions,
       );
-      return newRoomId;
-    } catch (error) {
-      await runTransaction(
-        myRef,
-        (current: unknown) => {
+
+      // 2. 自分のエントリを waiting -> matched にロック
+      const myRef = ref(rtdb, `matchmakingQueue/${me.uid}`);
+      const myClaim = await runTransactionWithSyncedCache(myRef, (current: unknown) => {
+        if (!current || typeof current !== 'object') return undefined;
+        const obj = current as Record<string, unknown>;
+        if (obj.status !== 'waiting') return undefined;
+        return {
+          ...obj,
+          status: 'matched',
+          roomId: newRoomId,
+        };
+      });
+
+      if (!myClaim.committed) {
+        onClaimRoomId?.(null);
+        return null;
+      }
+
+      // 3. 相手のエントリを waiting -> matched にロック（キャッシュ同期後に実行するため空振りしない）
+      const peerRef = ref(rtdb, `matchmakingQueue/${peer.uid}`);
+      const peerClaim = await runTransactionWithSyncedCache(peerRef, (current: unknown) => {
+        if (!current || typeof current !== 'object') return undefined;
+        const obj = current as Record<string, unknown>;
+        if (obj.status !== 'waiting') return undefined;
+        return {
+          ...obj,
+          status: 'matched',
+          roomId: newRoomId,
+        };
+      });
+
+      if (!peerClaim.committed) {
+        // 相手が既に他とマッチ or キャンセルした場合は自分を waiting へ戻す
+        await runTransactionWithSyncedCache(myRef, (current: unknown) => {
           if (!current || typeof current !== 'object') return undefined;
           const obj = current as Record<string, unknown>;
           if (obj.roomId !== newRoomId) return undefined;
@@ -248,12 +259,18 @@ export async function tryPairInMatchmaking(
             status: 'waiting',
             roomId: null,
           };
-        },
-        { applyLocally: false },
-      );
+        });
+        onClaimRoomId?.(null);
+        continue;
+      }
+
+      return newRoomId;
+    } catch (error) {
+      onClaimRoomId?.(null);
       throw error;
     }
   }
 
+  onClaimRoomId?.(null);
   return null;
 }
