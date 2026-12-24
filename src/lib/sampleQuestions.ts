@@ -1,0 +1,86 @@
+import type { Question } from '../types/quiz';
+
+/**
+ * 通信障害かつlocalStorageキャッシュが存在しない場合の最小内蔵フォールバック問題
+ */
+export const SAMPLE_FALLBACK_QUESTIONS: readonly Question[] = [
+  {
+    id: 'GI001',
+    category: '消化器',
+    examType: 'CBT',
+    question:
+      '激しい心窩部痛を主訴とし、痛みの背部放散や血中リパーゼ上昇を認める急性疾患は何？',
+    triggerWord: '背部放散',
+    displayAnswer: '急性膵炎',
+    answerReading: 'きゅうせいすいえん',
+    charType: 'hiragana',
+    trapAnswers: ['まんせいすいえん', 'きゅうせいたんのうえん', 'いせんこう'],
+    aliases: ['AP'],
+    confirmPrefixLength: null,
+    explanation: '重症例では早期経腸栄養を検討する。原因は男性でアルコール、女性で胆石が多い。',
+    author: 'admin',
+  },
+  {
+    id: 'GI002',
+    category: '消化器',
+    examType: '国試',
+    question:
+      '膵管内に乳頭状増殖し粘液を産生し、ぶどうの房状の多房性嚢胞像を呈する腫瘍をアルファベット4文字で答えよ。',
+    triggerWord: 'ぶどうの房状',
+    displayAnswer: '膵管内乳頭粘液性腫瘍（IPMN）',
+    answerReading: 'IPMN',
+    charType: 'alphanumeric',
+    trapAnswers: ['MCN', 'SCN', 'SPN', 'PDAC'],
+    aliases: ['膵管内乳頭粘液性腫瘍'],
+    confirmPrefixLength: null,
+    explanation: '主膵管型は悪性化リスクが高く原則切除適応となる。',
+    author: 'admin',
+  },
+  {
+    id: 'BC001',
+    category: '生化学',
+    examType: 'CBT',
+    question: '動脈血pHが7.35未満に低下した病態をカタカナで何という？',
+    triggerWord: '7.35未満',
+    displayAnswer: 'アシドーシス',
+    answerReading: 'アシドーシス',
+    charType: 'katakana',
+    trapAnswers: ['アルカローシス', 'アポトーシス', 'アミロイドーシス'],
+    aliases: [],
+    confirmPrefixLength: null,
+    explanation: 'アニオンギャップの開大有無で代謝性アシドーシスの原因を鑑別する。',
+    author: 'admin',
+  },
+  {
+    id: 'IM001',
+    category: '免疫',
+    examType: '総合試験',
+    question:
+      '強直性脊椎炎や反応性関節炎・急性前部ぶどう膜炎と強く関連するヒト白血球抗原のタイプをハイフン込みで答えよ。',
+    triggerWord: '強直性脊椎炎',
+    displayAnswer: 'HLA-B27',
+    answerReading: 'HLA-B27',
+    charType: 'alphanumeric',
+    trapAnswers: ['HLA-B51', 'HLA-DR4', 'HLA-A24', 'HLA-B52'],
+    aliases: [],
+    confirmPrefixLength: null,
+    explanation: 'B51はベーチェット病、DR4は関節リウマチと強く関連する。',
+    author: 'admin',
+  },
+  {
+    id: 'NS001',
+    category: '神経',
+    examType: '国試',
+    question:
+      '頭蓋内出血のうち、硬膜と頭蓋骨の間に血腫が溜まり、CTで凸レンズ状の高吸収域を呈する病態は何？',
+    triggerWord: '凸レンズ状',
+    displayAnswer: '急性硬膜外血腫',
+    answerReading: 'きゅうせいこうまくがいけっしゅ',
+    charType: 'hiragana',
+    trapAnswers: ['きゅうせいこうまくかけっしゅ', 'くもまくかしゅっけつ', 'のうしゅっけつ'],
+    aliases: ['AEDH', 'EDH'],
+    confirmPrefixLength: 11,
+    explanation: '中硬膜動脈損傷による動脈性出血が多く、意識清明期を呈することがある。',
+    author: 'admin',
+  },
+];

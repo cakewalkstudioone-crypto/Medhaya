@@ -1,0 +1,75 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // src/config/appConfig.ts の ADMIN_UIDS と同じFirebase Auth UIDを設定してください
+    function isAdmin() {
+      return isSignedIn() && request.auth.uid in [
+        // 'REPLACE_WITH_ADMIN_UID'
+      ];
+    }
+
+    // ユーザープロフィール（本人のみ読み書き可。emailの重複保存を禁止）
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && !('email' in request.resource.data)
+        && request.resource.data.nickname is string
+        && request.resource.data.nickname.size() >= 2
+        && request.resource.data.nickname.size() <= 12
+        && request.resource.data.iconId is string
+        && request.resource.data.rating is number
+        && request.resource.data.wins is number
+        && request.resource.data.losses is number
+        && request.resource.data.draws is number
+        && request.resource.data.currentStreak is number
+        && request.resource.data.maxStreak is number
+        && request.resource.data.loginStreak is number
+        && request.resource.data.lastLoginDateJst is string;
+      allow delete: if isOwner(uid);
+
+      // 間違い履歴（本人のみ読み書き可）
+      match /mistakes/{questionId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && request.resource.data.questionId == questionId
+          && request.resource.data.category is string
+          && request.resource.data.lastReason in ['wrong', 'timeout', 'outbuzzed']
+          && request.resource.data.lastWrongAnswer is string
+          && request.resource.data.wrongCount is number
+          && request.resource.data.wrongCount >= 1
+          && request.resource.data.lastMistakenAt is number
+          && request.resource.data.isMastered is bool;
+      }
+    }
+
+    // 問題提案（ログインユーザーはcreateのみ、管理者はread/update/delete可）
+    match /proposals/{proposalId} {
+      allow create: if isSignedIn()
+        && request.resource.data.submitterUid == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.csvRow is string
+        && request.resource.data.csvRow.size() > 0
+        && request.resource.data.submitterNickname is string
+        && request.resource.data.fields is map
+        && request.resource.data.createdAt is number;
+
+      allow read, delete: if isAdmin();
+      allow update: if isAdmin()
+        && request.resource.data.status in ['pending', 'approved', 'rejected'];
+    }
+
+    // その他すべてのパスを明示的に拒否
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

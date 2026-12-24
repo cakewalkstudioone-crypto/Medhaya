@@ -1,0 +1,109 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "matchmakingQueue": {
+      ".read": "auth != null",
+      "$uid": {
+        ".write": "auth != null && (auth.uid == $uid || (data.exists() && data.child('status').val() == 'waiting' && newData.child('status').val() == 'matched' && newData.child('roomId').isString()))",
+        ".validate": "!newData.exists() || (newData.hasChildren(['rating', 'nickname', 'iconId', 'joinedAt', 'status']) && newData.child('rating').isNumber() && newData.child('nickname').isString() && newData.child('iconId').isString() && (newData.child('status').val() == 'waiting' || newData.child('status').val() == 'matched'))"
+      }
+    },
+    "rooms": {
+      "$roomId": {
+        ".read": "auth != null",
+        ".write": "auth != null && !data.exists()",
+        "mode": {
+          ".write": "auth != null && (!data.exists() || root.child('rooms').child($roomId).child('hostUid').val() == auth.uid)",
+          ".validate": "newData.val() == '1v1' || newData.val() == 'multi'"
+        },
+        "hostUid": {
+          ".write": "auth != null && (!data.exists() || data.val() == auth.uid || root.child('rooms').child($roomId).child('players').child(auth.uid).exists())",
+          ".validate": "newData.isString()"
+        },
+        "status": {
+          ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()",
+          ".validate": "newData.val() == 'waiting' || newData.val() == 'playing' || newData.val() == 'question_end' || newData.val() == 'finished'"
+        },
+        "settings": {
+          ".write": "auth != null && root.child('rooms').child($roomId).child('hostUid').val() == auth.uid"
+        },
+        "questionIds": {
+          ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()"
+        },
+        "currentIndex": {
+          ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()",
+          ".validate": "newData.isNumber()"
+        },
+        "isSuddenDeath": {
+          ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()",
+          ".validate": "!newData.exists() || newData.isBoolean()"
+        },
+        "questionStartedAt": {
+          ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()",
+          ".validate": "newData.isNumber()"
+        },
+        "questionElapsedOffset": {
+          ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()",
+          ".validate": "newData.isNumber()"
+        },
+        "questionEndAt": {
+          ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()",
+          ".validate": "!newData.exists() || newData.isNumber()"
+        },
+        "roundOutcomeText": {
+          ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()",
+          ".validate": "!newData.exists() || newData.isString()"
+        },
+        "finishReason": {
+          ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()",
+          ".validate": "!newData.exists() || newData.val() == 'normal' || newData.val() == 'forfeit'"
+        },
+        "forfeitWinnerUid": {
+          ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()",
+          ".validate": "!newData.exists() || newData.isString()"
+        },
+        "rematchRoomId": {
+          ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()",
+          ".validate": "!newData.exists() || newData.isString()"
+        },
+        "players": {
+          "$uid": {
+            ".write": "auth != null && auth.uid == $uid",
+            "score": {
+              ".write": "auth != null && (auth.uid == $uid || root.child('rooms').child($roomId).child('players').child(auth.uid).exists())",
+              ".validate": "newData.isNumber()"
+            },
+            "lockedOutInCurrentQ": {
+              ".write": "auth != null && (auth.uid == $uid || root.child('rooms').child($roomId).child('players').child(auth.uid).exists())",
+              ".validate": "newData.isBoolean()"
+            },
+            "ready": {
+              ".write": "auth != null && (auth.uid == $uid || root.child('rooms').child($roomId).child('hostUid').val() == auth.uid)",
+              ".validate": "newData.isBoolean()"
+            }
+          }
+        },
+        "currentBuzz": {
+          ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()",
+          ".validate": "!newData.exists() || (newData.hasChildren(['uid', 'buzzedAt', 'charIndex', 'typedPrefix', 'charDeadlineAt']) && (data.exists() ? (newData.child('uid').val() == data.child('uid').val() && data.child('uid').val() == auth.uid) : newData.child('uid').val() == auth.uid))"
+        },
+        "roundLogs": {
+          ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()"
+        },
+        "ratingApplied": {
+          "$uid": {
+            ".write": "auth != null && auth.uid == $uid && !data.exists()",
+            ".validate": "newData.val() == true"
+          }
+        },
+        "rematchVotes": {
+          "$uid": {
+            ".write": "auth != null && (auth.uid == $uid || (!newData.exists() && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()))",
+            ".validate": "!newData.exists() || newData.isBoolean()"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,539 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { PresetAvatar } from '../components/icons/PresetIcons';
+import { AppFrame, MuteToggleButton } from '../components/layout/AppFrame';
+import { useAuth } from '../hooks/useAuth';
+import { useQuestions } from '../hooks/useQuestions';
+import { useRoom, useRoomPresence } from '../hooks/useRoom';
+import { copyTextToClipboard } from '../lib/csvFormatter';
+import {
+  MAX_MULTI_PLAYERS,
+  MIN_MULTI_PLAYERS,
+  MULTI_QUESTION_COUNTS,
+} from '../lib/gameConfig';
+import {
+  buildInviteUrl,
+  createMultiRoom,
+  isValidRoomId,
+  joinRoomAsPlayer,
+  normalizeRoomIdInput,
+  setPlayerReady,
+  startMultiRoomGame,
+  updateMultiRoomSettings,
+} from '../lib/roomService';
+import { soundManager } from '../lib/soundManager';
+
+export const RoomLobbyPage: React.FC = () => {
+  const { roomId: rawRoomId } = useParams<{ roomId: string }>();
+  const navigate = useNavigate();
+  const { user, profile } = useAuth();
+  const { questions, categories, loading: questionsLoading } = useQuestions(true);
+
+  const isEntryMode = !rawRoomId || rawRoomId === 'new';
+  const normalizedRoomId = !isEntryMode && rawRoomId ? normalizeRoomIdInput(rawRoomId) : null;
+  const validRoomId = normalizedRoomId && isValidRoomId(normalizedRoomId) ? normalizedRoomId : null;
+
+  // 入口画面（作成 or ID参加）ステート
+  const [joinInput, setJoinInput] = useState<string>('');
+  const [entryError, setEntryError] = useState<string | null>(null);
+  const [creating, setCreating] = useState<boolean>(false);
+
+  // ロビー画面ステート
+  const { room, loading: roomLoading, error: roomError } = useRoom(validRoomId);
+  const [joinedDone, setJoinedDone] = useState<boolean>(false);
+  const [joinError, setJoinError] = useState<string | null>(null);
+  const [copyMessage, setCopyMessage] = useState<string | null>(null);
+  const [starting, setStarting] = useState<boolean>(false);
+
+  const isMeInRoom = Boolean(room && user && room.players[user.uid]);
+
+  useRoomPresence(validRoomId, user?.uid, Boolean(validRoomId && isMeInRoom));
+
+  // ルームに入室（未参加かつ定員内なら自動参加）
+  useEffect(() => {
+    if (!validRoomId || !room || !user || !profile) return;
+    if (joinedDone) return;
+
+    const alreadyIn = Boolean(room.players[user.uid]);
+    const currentCount = Object.keys(room.players).length;
+
+    if (!alreadyIn && room.status !== 'waiting') {
+      setJoinError('このルームはすでに対戦を開始しています。');
+      return;
+    }
+
+    if (!alreadyIn && currentCount >= room.settings.maxPlayers) {
+      setJoinError(`このルームは満員です（最大 ${room.settings.maxPlayers} 人）。`);
+      return;
+    }
+
+    setJoinError(null);
+    setJoinedDone(true);
+    void joinRoomAsPlayer(
+      validRoomId,
+      {
+        uid: user.uid,
+        nickname: profile.nickname,
+        iconId: profile.iconId,
+        rating: profile.rating,
+      },
+      room.hostUid === user.uid,
+    ).catch((err) => {
+      console.error('[MedHaya] ルーム参加エラー:', err);
+      setJoinedDone(false);
+      setJoinError('ルームへの参加に失敗しました。');
+    });
+  }, [joinedDone, profile, room, user, validRoomId]);
+
+  // ルームが playing 状態へ切り替わったら全員自動で対戦画面へ遷移
+  useEffect(() => {
+    if (!validRoomId || !room || !user) return;
+    if (!room.players[user.uid]) return;
+    if (room.status === 'playing' || room.status === 'question_end') {
+      navigate(`/game/${validRoomId}`, { replace: true });
+    }
+  }, [navigate, room, user, validRoomId]);
+
+  const handleCreateRoom = async () => {
+    if (!user || !profile) return;
+    soundManager.unlock();
+    setEntryError(null);
+    setCreating(true);
+    try {
+      const newId = await createMultiRoom({
+        uid: user.uid,
+        nickname: profile.nickname,
+        iconId: profile.iconId,
+        rating: profile.rating,
+      });
+      navigate(`/room/${newId}`, { replace: true });
+    } catch (err) {
+      setEntryError(
+        err instanceof Error ? err.message : 'ルームの作成に失敗しました。',
+      );
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleJoinById = (e: React.FormEvent) => {
+    e.preventDefault();
+    setEntryError(null);
+    const cleaned = normalizeRoomIdInput(joinInput);
+    if (!isValidRoomId(cleaned)) {
+      setEntryError('6桁の英数字ルームIDを入力してください。');
+      return;
+    }
+    navigate(`/room/${cleaned}`);
+  };
+
+  const showCopyToast = (msg: string) => {
+    setCopyMessage(msg);
+    window.setTimeout(() => {
+      setCopyMessage((curr) => (curr === msg ? null : curr));
+    }, 2000);
+  };
+
+  const handleCopyInviteUrl = async () => {
+    if (!validRoomId) return;
+    const url = buildInviteUrl(validRoomId);
+    const ok = await copyTextToClipboard(url);
+    showCopyToast(ok ? '招待URLをコピーしました！' : 'コピーに失敗しました');
+  };
+
+  const handleCopyRoomId = async () => {
+    if (!validRoomId) return;
+    const ok = await copyTextToClipboard(validRoomId);
+    showCopyToast(ok ? `ルームID「${validRoomId}」をコピーしました` : 'コピーに失敗しました');
+  };
+
+  const handleToggleCategory = (cat: string) => {
+    if (!room || !user || room.hostUid !== user.uid) return;
+    const current = room.settings.categories;
+    const next = current.includes(cat)
+      ? current.filter((c) => c !== cat)
+      : [...current, cat];
+    void updateMultiRoomSettings(room.roomId, {
+      ...room.settings,
+      categories: next,
+    });
+  };
+
+  const handleSelectAllCategories = () => {
+    if (!room || !user || room.hostUid !== user.uid) return;
+    void updateMultiRoomSettings(room.roomId, {
+      ...room.settings,
+      categories: [],
+    });
+  };
+
+  const handleChangeQuestionCount = (count: number) => {
+    if (!room || !user || room.hostUid !== user.uid) return;
+    void updateMultiRoomSettings(room.roomId, {
+      ...room.settings,
+      totalQuestions: count,
+    });
+  };
+
+  const handleToggleReady = () => {
+    if (!room || !user) return;
+    const currentReady = Boolean(room.players[user.uid]?.ready);
+    void setPlayerReady(room.roomId, user.uid, !currentReady);
+  };
+
+  const handleStartGame = async () => {
+    if (!room || !user || room.hostUid !== user.uid) return;
+    soundManager.unlock();
+    setStarting(true);
+    try {
+      await startMultiRoomGame(room, questions);
+    } catch (err) {
+      setJoinError(
+        err instanceof Error ? err.message : '対戦の開始に失敗しました。',
+      );
+      setStarting(false);
+    }
+  };
+
+  const playerList = useMemo(() => {
+    if (!room) return [];
+    return Object.entries(room.players).map(([uid, state]) => ({
+      uid,
+      ...state,
+      isHost: uid === room.hostUid,
+      isMe: uid === user?.uid,
+    }));
+  }, [room, user?.uid]);
+
+  if (!user || !profile) return null;
+
+  // ===== 1. 入口画面（#/room/new） =====
+  if (isEntryMode) {
+    const header = (
+      <header className="sticky top-0 z-10 flex items-center justify-between bg-emerald-600 px-3.5 py-3 text-white shadow-sm">
+        <button
+          type="button"
+          onClick={() => navigate('/')}
+          className="quiz-tap rounded-lg bg-white/15 px-2.5 py-1.5 text-xs font-bold text-white active:bg-white/25"
+        >
+          ← ホーム
+        </button>
+        <h1 className="text-base font-black">フレンド対戦（複数人）</h1>
+        <MuteToggleButton className="bg-white/15 text-white active:bg-white/25" />
+      </header>
+    );
+
+    return (
+      <AppFrame header={header} bodyClassName="justify-center gap-4 p-4">
+        <section className="rounded-2xl bg-white p-5 shadow-card">
+          <h2 className="text-base font-black text-slate-800">ルームを新しく作る</h2>
+          <p className="mt-1 text-xs leading-relaxed text-slate-500">
+            6桁のルームIDと招待URLを自動発行します（最大 {MAX_MULTI_PLAYERS} 人・レート変動なし）。
+          </p>
+          <button
+            type="button"
+            disabled={creating}
+            onClick={() => void handleCreateRoom()}
+            className="quiz-tap mt-4 w-full rounded-xl bg-emerald-600 py-3.5 text-sm font-black text-white shadow-sm transition active:translate-y-0.5 active:bg-emerald-700 disabled:opacity-60"
+          >
+            {creating ? '作成中...' : 'ルームを作成する'}
+          </button>
+        </section>
+
+        <section className="rounded-2xl bg-white p-5 shadow-card">
+          <h2 className="text-base font-black text-slate-800">ルームIDで参加する</h2>
+          <form onSubmit={handleJoinById} className="mt-3 flex gap-2">
+            <input
+              type="text"
+              maxLength={6}
+              value={joinInput}
+              onChange={(e) => setJoinInput(normalizeRoomIdInput(e.target.value))}
+              placeholder="例：AB12CD"
+              className="flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-3 font-mono text-base font-black tracking-widest text-slate-800 outline-none focus:border-emerald-500 focus:bg-white"
+            />
+            <button
+              type="submit"
+              className="quiz-tap rounded-xl bg-slate-800 px-5 py-3 text-sm font-black text-white active:bg-slate-700"
+            >
+              参加
+            </button>
+          </form>
+        </section>
+
+        {entryError && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-700">
+            {entryError}
+          </div>
+        )}
+      </AppFrame>
+    );
+  }
+
+  // ===== 2. 無効ID・存在しないルーム =====
+  if (!validRoomId || (!roomLoading && !room)) {
+    const header = (
+      <header className="sticky top-0 z-10 flex items-center justify-between bg-emerald-600 px-4 py-3 text-white shadow-sm">
+        <h1 className="text-base font-black">フレンド対戦</h1>
+        <MuteToggleButton className="bg-white/15 text-white active:bg-white/25" />
+      </header>
+    );
+    return (
+      <AppFrame header={header} bodyClassName="justify-center p-5">
+        <section className="rounded-2xl bg-white p-6 text-center shadow-card">
+          <h2 className="text-base font-black text-slate-800">
+            {validRoomId ? `ルーム「${validRoomId}」が見つかりません` : 'ルームIDの形式が正しくありません'}
+          </h2>
+          <p className="mt-1.5 text-xs text-slate-500">
+            IDが間違っているか、すでに終了した可能性があります。
+          </p>
+          <div className="mt-5 flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => navigate('/room/new', { replace: true })}
+              className="quiz-tap w-full rounded-xl bg-emerald-600 py-3 text-sm font-black text-white"
+            >
+              ルーム作成・参加へ
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="quiz-tap py-2 text-xs font-bold text-slate-500"
+            >
+              ホームへ戻る
+            </button>
+          </div>
+        </section>
+      </AppFrame>
+    );
+  }
+
+  if (roomLoading || !room) {
+    return (
+      <AppFrame bodyClassName="items-center justify-center p-6 text-center">
+        <div className="h-9 w-9 animate-spin rounded-full border-4 border-emerald-200 border-t-emerald-600" />
+        <p className="mt-3 text-xs font-bold text-slate-500">ルーム情報を読み込み中...</p>
+      </AppFrame>
+    );
+  }
+
+  const isHost = room.hostUid === user.uid;
+  const myPlayer = room.players[user.uid];
+  const onlineCount = playerList.filter((p) => p.online).length;
+  const allReady = playerList.every((p) => p.isHost || p.ready || !p.online);
+  const inviteUrl = buildInviteUrl(room.roomId);
+  const filteredQuestionCount =
+    room.settings.categories.length === 0
+      ? questions.length
+      : questions.filter((q) => room.settings.categories.includes(q.category)).length;
+
+  const header = (
+    <header className="sticky top-0 z-10 flex items-center justify-between bg-emerald-600 px-3.5 py-3 text-white shadow-sm">
+      <button
+        type="button"
+        onClick={() => navigate('/')}
+        className="quiz-tap rounded-lg bg-white/15 px-2.5 py-1.5 text-xs font-bold text-white active:bg-white/25"
+      >
+        ← 退出
+      </button>
+      <h1 className="text-base font-black">ルーム待機（{playerList.length}/{room.settings.maxPlayers}）</h1>
+      <MuteToggleButton className="bg-white/15 text-white active:bg-white/25" />
+    </header>
+  );
+
+  return (
+    <AppFrame header={header} bodyClassName="gap-3.5 p-3.5 pb-6">
+      {/* 招待ID / ハッシュURL */}
+      <section className="rounded-2xl bg-white p-4 shadow-card">
+        <p className="text-[11px] font-bold text-slate-400">ルームID・招待URL</p>
+        <div className="mt-1.5 flex items-center justify-between gap-2">
+          <span className="font-mono text-2xl font-black tracking-[0.2em] text-slate-800">
+            {room.roomId}
+          </span>
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleCopyRoomId()}
+              className="quiz-tap rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-bold text-slate-700 active:bg-slate-200"
+            >
+              IDコピー
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyInviteUrl()}
+              className="quiz-tap rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-black text-white active:bg-emerald-700"
+            >
+              招待URLコピー
+            </button>
+          </div>
+        </div>
+        <p className="mt-2 truncate rounded-lg bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-slate-500">
+          {inviteUrl}
+        </p>
+        {copyMessage && (
+          <p className="mt-1.5 text-xs font-bold text-emerald-700">{copyMessage}</p>
+        )}
+      </section>
+
+      {/* プレイヤー枠 */}
+      <section className="rounded-2xl bg-white p-4 shadow-card">
+        <p className="text-xs font-bold text-slate-500">
+          参加プレイヤー（{MIN_MULTI_PLAYERS}〜{room.settings.maxPlayers}人）
+        </p>
+        <ul className="mt-2.5 grid grid-cols-2 gap-2">
+          {playerList.map((p) => (
+            <li
+              key={p.uid}
+              className={`flex items-center gap-2 rounded-xl border p-2 ${
+                p.isMe ? 'border-emerald-300 bg-emerald-50/60' : 'border-slate-200 bg-slate-50'
+              }`}
+            >
+              <PresetAvatar iconId={p.iconId} size={34} />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-black text-slate-800">{p.nickname}</p>
+                <div className="mt-0.5 flex items-center gap-1">
+                  {p.isHost ? (
+                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-black text-amber-800">
+                      ホスト
+                    </span>
+                  ) : p.ready ? (
+                    <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-black text-emerald-700">
+                      準備OK
+                    </span>
+                  ) : (
+                    <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-bold text-slate-600">
+                      待機中
+                    </span>
+                  )}
+                  {!p.online && (
+                    <span className="rounded bg-rose-100 px-1 py-0.5 text-[9px] font-bold text-rose-600">
+                      切断
+                    </span>
+                  )}
+                </div>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      {/* ルーム設定（ホストのみ変更可） */}
+      <section className="rounded-2xl bg-white p-4 shadow-card">
+        <div className="flex items-center justify-between">
+          <p className="text-xs font-bold text-slate-500">出題設定</p>
+          {!isHost && (
+            <span className="text-[11px] font-bold text-slate-400">ホストが設定中</span>
+          )}
+        </div>
+
+        <p className="mt-2.5 text-[11px] font-bold text-slate-500">ジャンル</p>
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            disabled={!isHost}
+            onClick={handleSelectAllCategories}
+            className={`quiz-tap rounded-lg px-2.5 py-1.5 text-xs font-bold transition disabled:opacity-80 ${
+              room.settings.categories.length === 0
+                ? 'bg-emerald-600 text-white'
+                : 'bg-slate-100 text-slate-600'
+            }`}
+          >
+            全科目
+          </button>
+          {categories.map((cat) => {
+            const active = room.settings.categories.includes(cat);
+            return (
+              <button
+                key={cat}
+                type="button"
+                disabled={!isHost}
+                onClick={() => handleToggleCategory(cat)}
+                className={`quiz-tap rounded-lg px-2.5 py-1.5 text-xs font-bold transition disabled:opacity-80 ${
+                  active ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {cat}
+              </button>
+            );
+          })}
+        </div>
+
+        <p className="mt-3 text-[11px] font-bold text-slate-500">問題数</p>
+        <div className="mt-1.5 grid grid-cols-3 gap-2">
+          {MULTI_QUESTION_COUNTS.map((cnt) => {
+            const active = room.settings.totalQuestions === cnt;
+            return (
+              <button
+                key={cnt}
+                type="button"
+                disabled={!isHost}
+                onClick={() => handleChangeQuestionCount(cnt)}
+                className={`quiz-tap rounded-xl border-2 py-2 text-sm font-black tabular-nums transition disabled:opacity-80 ${
+                  active
+                    ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
+                    : 'border-slate-200 bg-slate-50 text-slate-600'
+                }`}
+              >
+                {cnt} 問
+              </button>
+            );
+          })}
+        </div>
+        {filteredQuestionCount > 0 && filteredQuestionCount < room.settings.totalQuestions && (
+          <p className="mt-2 text-[11px] text-amber-700">
+            ※ 選択ジャンルの収録数は {filteredQuestionCount} 問のため、最大 {filteredQuestionCount} 問になります。
+          </p>
+        )}
+      </section>
+
+      {(roomError || joinError) && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold text-rose-700">
+          {joinError ?? roomError}
+        </div>
+      )}
+
+      {/* 開始・準備ボタン */}
+      <div className="mt-auto">
+        {isHost ? (
+          <div className="space-y-1.5">
+            {onlineCount < MIN_MULTI_PLAYERS && (
+              <p className="text-center text-xs font-bold text-slate-500">
+                あと {MIN_MULTI_PLAYERS - onlineCount} 人参加すると開始できます
+              </p>
+            )}
+            {onlineCount >= MIN_MULTI_PLAYERS && !allReady && (
+              <p className="text-center text-[11px] font-medium text-amber-700">
+                未準備のメンバーがいますが、ホスト操作で開始できます
+              </p>
+            )}
+            <button
+              type="button"
+              disabled={
+                starting ||
+                questionsLoading ||
+                filteredQuestionCount === 0 ||
+                onlineCount < MIN_MULTI_PLAYERS
+              }
+              onClick={() => void handleStartGame()}
+              className="quiz-tap w-full rounded-2xl bg-amber-400 py-4 text-lg font-black text-amber-950 shadow-buzzer transition active:translate-y-0.5 disabled:opacity-50"
+            >
+              {starting ? '開始中...' : 'スタート！'}
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={!myPlayer}
+            onClick={handleToggleReady}
+            className={`quiz-tap w-full rounded-2xl py-4 text-base font-black shadow-sm transition active:translate-y-0.5 disabled:opacity-50 ${
+              myPlayer?.ready
+                ? 'border-2 border-emerald-500 bg-white text-emerald-700'
+                : 'bg-emerald-600 text-white'
+            }`}
+          >
+            {myPlayer?.ready ? '準備完了（押して解除）' : '準備完了にする'}
+          </button>
+        )}
+      </div>
+    </AppFrame>
+  );
+};

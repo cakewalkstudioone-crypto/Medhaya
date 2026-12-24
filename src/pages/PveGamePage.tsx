@@ -1,0 +1,888 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  BuzzerAndPanel,
+  type BuzzerPanelMode,
+} from '../components/game/BuzzerAndPanel';
+import { PlayerBar, type DisplayPlayer } from '../components/game/PlayerBar';
+import {
+  QuestionCard,
+  type QuestionFeedbackOverlay,
+} from '../components/game/QuestionCard';
+import { ResultSummary } from '../components/game/ResultSummary';
+import { AppFrame, MuteToggleButton } from '../components/layout/AppFrame';
+import { useAuth } from '../hooks/useAuth';
+import { useQuestions } from '../hooks/useQuestions';
+import {
+  ANSWER_DISPLAY_MS,
+  CHAR_TIME_LIMIT_MS,
+  CORRECT_SCORE,
+  CPU_SPEED_LIST,
+  CPU_SPEED_PROFILES,
+  PENALTY_SCORE,
+  PVE_DEFAULT_QUESTIONS,
+  PVE_QUESTION_COUNTS,
+  QUESTION_CHAR_INTERVAL_MS,
+  WAIT_AFTER_FULL_TEXT_MS,
+} from '../lib/gameConfig';
+import { recordMistake } from '../lib/mistakes';
+import { evaluatePanelInput } from '../lib/panelGenerator';
+import {
+  calculateAverageCorrectBuzzChar,
+  CPU_PLAYER_ID,
+  createCpuRoundPlan,
+  selectQuestionsForMatch,
+  type CpuRoundPlan,
+} from '../lib/pveEngine';
+import { soundManager } from '../lib/soundManager';
+import type { BuzzLogEntry, CpuSpeedId, Question, RoundLog } from '../types/quiz';
+
+type PveStage = 'setup' | 'playing' | 'finished';
+type RoundPhase = 'reading' | 'my_answering' | 'cpu_answering' | 'answer_shown';
+
+const CPU_ICON_ID = 'brain';
+
+export const PveGamePage: React.FC = () => {
+  const { user, profile } = useAuth();
+  const navigate = useNavigate();
+  const { questions, categories, loading: questionsLoading } = useQuestions(true);
+
+  // セットアップ設定
+  const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
+  const [cpuSpeed, setCpuSpeed] = useState<CpuSpeedId>('normal');
+  const [totalQuestions, setTotalQuestions] = useState<number>(PVE_DEFAULT_QUESTIONS);
+
+  // 試合全体ステート
+  const [stage, setStage] = useState<PveStage>('setup');
+  const [matchQuestions, setMatchQuestions] = useState<Question[]>([]);
+  const [questionIndex, setQuestionIndex] = useState<number>(0);
+  const [isSuddenDeath, setIsSuddenDeath] = useState<boolean>(false);
+  const [myScore, setMyScore] = useState<number>(0);
+  const [cpuScore, setCpuScore] = useState<number>(0);
+  const [roundLogs, setRoundLogs] = useState<RoundLog[]>([]);
+
+  // 1問ごとの進行ステート
+  const [roundPhase, setRoundPhase] = useState<RoundPhase>('reading');
+  const [visibleCharCount, setVisibleCharCount] = useState<number>(0);
+  const [throughRemainingSec, setThroughRemainingSec] = useState<number | null>(null);
+  const [myLocked, setMyLocked] = useState<boolean>(false);
+  const [cpuLocked, setCpuLocked] = useState<boolean>(false);
+  const [typedPrefix, setTypedPrefix] = useState<string>('');
+  const [charDeadlineAt, setCharDeadlineAt] = useState<number | null>(null);
+  const [revealFullReading, setRevealFullReading] = useState<boolean>(false);
+  const [roundOutcomeText, setRoundOutcomeText] = useState<string | null>(null);
+  const [overlay, setOverlay] = useState<QuestionFeedbackOverlay>(null);
+  const [panelSeed, setPanelSeed] = useState<string>('init');
+
+  // タイマー・非同期競合を防ぐためのRef群
+  const readingStartedAtRef = useRef<number>(0);
+  const readingOffsetMsRef = useRef<number>(0);
+  const fullTextReachedAtRef = useRef<number | null>(null);
+  const cpuPlanRef = useRef<CpuRoundPlan | null>(null);
+  const currentBuzzCharRef = useRef<number>(0);
+  const currentRoundBuzzesRef = useRef<BuzzLogEntry[]>([]);
+  const myMistakeRecordedInRoundRef = useRef<boolean>(false);
+  const roundPhaseRef = useRef<RoundPhase>('reading');
+  const visibleCharCountRef = useRef<number>(0);
+  const myLockedRef = useRef<boolean>(false);
+  const cpuLockedRef = useRef<boolean>(false);
+  const myScoreRef = useRef<number>(0);
+  const cpuScoreRef = useRef<number>(0);
+  const matchQuestionsRef = useRef<Question[]>([]);
+  const questionIndexRef = useRef<number>(0);
+  const totalQuestionsRef = useRef<number>(totalQuestions);
+  const isSuddenDeathRef = useRef<boolean>(false);
+
+  const cpuStepTimerRef = useRef<number | null>(null);
+  const overlayTimerRef = useRef<number | null>(null);
+  const nextRoundTimerRef = useRef<number | null>(null);
+  const cpuResumeBuzzTimerRef = useRef<number | null>(null);
+
+  roundPhaseRef.current = roundPhase;
+  visibleCharCountRef.current = visibleCharCount;
+  myLockedRef.current = myLocked;
+  cpuLockedRef.current = cpuLocked;
+  myScoreRef.current = myScore;
+  cpuScoreRef.current = cpuScore;
+  matchQuestionsRef.current = matchQuestions;
+  questionIndexRef.current = questionIndex;
+  totalQuestionsRef.current = totalQuestions;
+  isSuddenDeathRef.current = isSuddenDeath;
+
+  const currentQuestion: Question | null = matchQuestions[questionIndex] ?? null;
+
+  const clearAllTimers = useCallback(() => {
+    if (cpuStepTimerRef.current !== null) {
+      window.clearTimeout(cpuStepTimerRef.current);
+      cpuStepTimerRef.current = null;
+    }
+    if (overlayTimerRef.current !== null) {
+      window.clearTimeout(overlayTimerRef.current);
+      overlayTimerRef.current = null;
+    }
+    if (nextRoundTimerRef.current !== null) {
+      window.clearTimeout(nextRoundTimerRef.current);
+      nextRoundTimerRef.current = null;
+    }
+    if (cpuResumeBuzzTimerRef.current !== null) {
+      window.clearTimeout(cpuResumeBuzzTimerRef.current);
+      cpuResumeBuzzTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearAllTimers();
+    };
+  }, [clearAllTimers]);
+
+  const showTransientOverlay = useCallback((nextOverlay: QuestionFeedbackOverlay, durationMs = 850) => {
+    if (overlayTimerRef.current !== null) {
+      window.clearTimeout(overlayTimerRef.current);
+    }
+    setOverlay(nextOverlay);
+    overlayTimerRef.current = window.setTimeout(() => {
+      setOverlay(null);
+      overlayTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  const persistMistakeSafe = useCallback(
+    (question: Question, reason: 'wrong' | 'timeout' | 'outbuzzed', wrongAnswer?: string) => {
+      if (!user) return;
+      if (myMistakeRecordedInRoundRef.current) return;
+      myMistakeRecordedInRoundRef.current = true;
+      void recordMistake({
+        uid: user.uid,
+        question,
+        reason,
+        wrongAnswer,
+      }).catch((err) => {
+        console.warn('[MedHaya] 間違い履歴の自動保存に失敗しました:', err);
+      });
+    },
+    [user],
+  );
+
+  const startRound = useCallback(
+    (qList: Question[], nextIdx: number, suddenDeath: boolean, speed: CpuSpeedId) => {
+      clearAllTimers();
+      const targetQuestion = qList[nextIdx];
+      if (!targetQuestion) {
+        setStage('finished');
+        return;
+      }
+
+      cpuPlanRef.current = createCpuRoundPlan(targetQuestion, speed);
+      currentRoundBuzzesRef.current = [];
+      myMistakeRecordedInRoundRef.current = false;
+      currentBuzzCharRef.current = 0;
+
+      readingOffsetMsRef.current = 0;
+      readingStartedAtRef.current = performance.now();
+      fullTextReachedAtRef.current = null;
+
+      setQuestionIndex(nextIdx);
+      setIsSuddenDeath(suddenDeath);
+      setVisibleCharCount(0);
+      setThroughRemainingSec(null);
+      setMyLocked(false);
+      setCpuLocked(false);
+      setTypedPrefix('');
+      setCharDeadlineAt(null);
+      setRevealFullReading(false);
+      setRoundOutcomeText(null);
+      setOverlay(null);
+      setPanelSeed(`${targetQuestion.id}-${nextIdx}-${Date.now()}`);
+      setRoundPhase('reading');
+    },
+    [clearAllTimers],
+  );
+
+  const advanceToNextQuestion = useCallback(() => {
+    if (nextRoundTimerRef.current !== null) {
+      window.clearTimeout(nextRoundTimerRef.current);
+      nextRoundTimerRef.current = null;
+    }
+
+    const qList = matchQuestionsRef.current;
+    const currentIdx = questionIndexRef.current;
+    const targetTotal = totalQuestionsRef.current;
+    const nextIdx = currentIdx + 1;
+
+    // 規定問題数を終えた後の判定
+    if (isSuddenDeathRef.current) {
+      setStage('finished');
+      return;
+    }
+
+    if (nextIdx >= targetTotal || nextIdx >= qList.length) {
+      // 同点かつ予備問題が残っていればサドンデス1問へ
+      if (myScoreRef.current === cpuScoreRef.current && nextIdx < qList.length) {
+        startRound(qList, nextIdx, true, cpuSpeed);
+        return;
+      }
+      setStage('finished');
+      return;
+    }
+
+    startRound(qList, nextIdx, false, cpuSpeed);
+  }, [cpuSpeed, startRound]);
+
+  const finishRound = useCallback(
+    (
+      question: Question,
+      winnerUid: string | null,
+      outcomeText: string,
+      revealFull: boolean,
+    ) => {
+      if (roundPhaseRef.current === 'answer_shown') return;
+
+      if (cpuStepTimerRef.current !== null) {
+        window.clearTimeout(cpuStepTimerRef.current);
+        cpuStepTimerRef.current = null;
+      }
+      if (cpuResumeBuzzTimerRef.current !== null) {
+        window.clearTimeout(cpuResumeBuzzTimerRef.current);
+        cpuResumeBuzzTimerRef.current = null;
+      }
+
+      const fullLen = Array.from(question.question).length;
+      setVisibleCharCount(fullLen);
+      setThroughRemainingSec(null);
+      setCharDeadlineAt(null);
+      setRevealFullReading(revealFull);
+      setRoundOutcomeText(outcomeText);
+      setRoundPhase('answer_shown');
+
+      const log: RoundLog = {
+        questionId: question.id,
+        buzzHistory: [...currentRoundBuzzesRef.current],
+        winnerUid,
+      };
+      setRoundLogs((prev) => [...prev, log]);
+
+      nextRoundTimerRef.current = window.setTimeout(() => {
+        advanceToNextQuestion();
+      }, ANSWER_DISPLAY_MS);
+    },
+    [advanceToNextQuestion],
+  );
+
+  /**
+   * 先に押したプレイヤーが誤答・ロックされた後、止まった文字位置の続きから問題文を再開する
+   */
+  const resumeReadingAfterLock = useCallback(() => {
+    const pausedChars = visibleCharCountRef.current;
+    readingOffsetMsRef.current = pausedChars * QUESTION_CHAR_INTERVAL_MS;
+    readingStartedAtRef.current = performance.now();
+    fullTextReachedAtRef.current = null;
+    setTypedPrefix('');
+    setCharDeadlineAt(null);
+    setRoundPhase('reading');
+  }, []);
+
+  /**
+   * CPUの早押し＆1文字ずつパネル入力シミュレーション
+   */
+  const triggerCpuBuzz = useCallback(
+    (question: Question) => {
+      if (roundPhaseRef.current !== 'reading') return;
+      if (cpuLockedRef.current) return;
+      const plan = cpuPlanRef.current;
+      if (!plan) return;
+
+      soundManager.play('buzz');
+      const buzzedAtChar = Math.max(1, visibleCharCountRef.current);
+      currentBuzzCharRef.current = buzzedAtChar;
+      setTypedPrefix('');
+      setCharDeadlineAt(Date.now() + CHAR_TIME_LIMIT_MS);
+      setRoundPhase('cpu_answering');
+
+      let stepIdx = 0;
+      let builtPrefix = '';
+
+      const runNextCpuStep = () => {
+        if (roundPhaseRef.current !== 'cpu_answering') return;
+        const step = plan.steps[stepIdx];
+        if (!step) return;
+
+        if (step.isCorrect) {
+          builtPrefix += step.tappedChar;
+          setTypedPrefix(builtPrefix);
+          setCharDeadlineAt(Date.now() + CHAR_TIME_LIMIT_MS);
+          stepIdx += 1;
+
+          if (stepIdx >= plan.steps.length) {
+            // CPU正解確定
+            soundManager.play('correct');
+            setCpuScore((prev) => prev + CORRECT_SCORE);
+            currentRoundBuzzesRef.current.push({
+              uid: CPU_PLAYER_ID,
+              charIndex: buzzedAtChar,
+              result: 'correct',
+            });
+            // 自分が未誤答のままCPUに押し負けて正解された場合は「押し負け」を自動記録
+            persistMistakeSafe(question, 'outbuzzed', '押し負け');
+            showTransientOverlay({ type: 'correct', label: 'CPU 正解！' }, 750);
+            finishRound(
+              question,
+              CPU_PLAYER_ID,
+              `CPU（${CPU_SPEED_PROFILES[cpuSpeed].label}）が${buzzedAtChar}文字目で正解！`,
+              true,
+            );
+            return;
+          }
+
+          soundManager.play('tap');
+          cpuStepTimerRef.current = window.setTimeout(runNextCpuStep, plan.tapIntervalMs);
+        } else {
+          // CPUがひっかけ誤答・お手つき
+          const wrongAnswer = `${builtPrefix}${step.tappedChar}`;
+          soundManager.play('wrong');
+          setCpuScore((prev) => prev + PENALTY_SCORE);
+          setCpuLocked(true);
+          cpuLockedRef.current = true;
+          currentRoundBuzzesRef.current.push({
+            uid: CPU_PLAYER_ID,
+            charIndex: buzzedAtChar,
+            result: 'wrong',
+            wrongAnswer,
+          });
+          showTransientOverlay({ type: 'wrong', label: `CPU 誤答（${wrongAnswer}）` }, 800);
+
+          if (myLockedRef.current) {
+            finishRound(question, null, '両者お手つき（解答権なし）', false);
+          } else {
+            // 人間に解答チャンスが戻る（止まった位置の続きから問題文を再開）
+            cpuStepTimerRef.current = window.setTimeout(() => {
+              resumeReadingAfterLock();
+            }, 650);
+          }
+        }
+      };
+
+      cpuStepTimerRef.current = window.setTimeout(runNextCpuStep, plan.tapIntervalMs);
+    },
+    [cpuSpeed, finishRound, persistMistakeSafe, resumeReadingAfterLock, showTransientOverlay],
+  );
+
+  // 問題文1文字流しループ（readingフェーズ中のみ稼働）
+  useEffect(() => {
+    if (stage !== 'playing' || roundPhase !== 'reading' || !currentQuestion) return;
+
+    const totalChars = Array.from(currentQuestion.question).length;
+    const plan = cpuPlanRef.current;
+
+    // すでに再開時点でCPU反応文字数を超えていた場合、自然な間を置いてCPUが押す
+    if (
+      plan &&
+      !cpuLockedRef.current &&
+      visibleCharCountRef.current >= plan.buzzCharIndex
+    ) {
+      cpuResumeBuzzTimerRef.current = window.setTimeout(() => {
+        triggerCpuBuzz(currentQuestion);
+      }, 380);
+    }
+
+    let rafId = 0;
+    const tick = () => {
+      if (roundPhaseRef.current !== 'reading') return;
+
+      const now = performance.now();
+      const elapsedMs = readingOffsetMsRef.current + (now - readingStartedAtRef.current);
+      const nextCount = Math.min(totalChars, Math.floor(elapsedMs / QUESTION_CHAR_INTERVAL_MS));
+
+      if (nextCount !== visibleCharCountRef.current) {
+        visibleCharCountRef.current = nextCount;
+        setVisibleCharCount(nextCount);
+      }
+
+      // CPUが目標文字位置に到達したら早押し
+      if (
+        plan &&
+        !cpuLockedRef.current &&
+        cpuResumeBuzzTimerRef.current === null &&
+        nextCount >= plan.buzzCharIndex
+      ) {
+        triggerCpuBuzz(currentQuestion);
+        return;
+      }
+
+      if (nextCount >= totalChars) {
+        if (fullTextReachedAtRef.current === null) {
+          fullTextReachedAtRef.current = now;
+        }
+        const waitElapsed = now - fullTextReachedAtRef.current;
+        const leftSec = Math.max(0, (WAIT_AFTER_FULL_TEXT_MS - waitElapsed) / 1000);
+        setThroughRemainingSec(leftSec);
+
+        if (waitElapsed >= WAIT_AFTER_FULL_TEXT_MS) {
+          soundManager.play('wrong');
+          showTransientOverlay({ type: 'through', label: 'スルー' }, 700);
+          finishRound(currentQuestion, null, 'スルー（解答なし）', false);
+          return;
+        }
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (cpuResumeBuzzTimerRef.current !== null) {
+        window.clearTimeout(cpuResumeBuzzTimerRef.current);
+        cpuResumeBuzzTimerRef.current = null;
+      }
+    };
+  }, [stage, roundPhase, currentQuestion, finishRound, showTransientOverlay, triggerCpuBuzz]);
+
+  // 自分の早押しボタン押下
+  const handleMyBuzz = useCallback(() => {
+    if (roundPhaseRef.current !== 'reading') return;
+    if (myLockedRef.current || !currentQuestion) return;
+
+    soundManager.unlock();
+    soundManager.play('buzz');
+
+    if (cpuResumeBuzzTimerRef.current !== null) {
+      window.clearTimeout(cpuResumeBuzzTimerRef.current);
+      cpuResumeBuzzTimerRef.current = null;
+    }
+
+    const buzzedAtChar = Math.max(1, visibleCharCountRef.current);
+    currentBuzzCharRef.current = buzzedAtChar;
+    setTypedPrefix('');
+    setCharDeadlineAt(Date.now() + CHAR_TIME_LIMIT_MS);
+    setPanelSeed(`${currentQuestion.id}-my-${Date.now()}`);
+    setRoundPhase('my_answering');
+  }, [currentQuestion]);
+
+  // 自分の誤答・時間切れ処理
+  const handleMyFailure = useCallback(
+    (reason: 'wrong' | 'timeout', wrongAnswer: string) => {
+      if (!currentQuestion || roundPhaseRef.current !== 'my_answering' || !user) return;
+
+      soundManager.play('wrong');
+      setMyScore((prev) => prev + PENALTY_SCORE);
+      setMyLocked(true);
+      myLockedRef.current = true;
+      setCharDeadlineAt(null);
+
+      currentRoundBuzzesRef.current.push({
+        uid: user.uid,
+        charIndex: currentBuzzCharRef.current,
+        result: reason,
+        wrongAnswer: reason === 'wrong' ? wrongAnswer : undefined,
+      });
+
+      persistMistakeSafe(
+        currentQuestion,
+        reason,
+        reason === 'wrong' ? wrongAnswer : '時間切れ',
+      );
+
+      showTransientOverlay(
+        {
+          type: reason,
+          label: reason === 'timeout' ? '時間切れ！' : `不正解（${wrongAnswer}）`,
+        },
+        800,
+      );
+
+      if (cpuLockedRef.current) {
+        finishRound(currentQuestion, null, '両者お手つき（解答権なし）', false);
+      } else {
+        // CPUがまだ未ロックなら問題文が止まった位置の続きから再開
+        cpuStepTimerRef.current = window.setTimeout(() => {
+          resumeReadingAfterLock();
+        }, 650);
+      }
+    },
+    [
+      currentQuestion,
+      finishRound,
+      persistMistakeSafe,
+      resumeReadingAfterLock,
+      showTransientOverlay,
+      user,
+    ],
+  );
+
+  // 自分の文字パネルタップ
+  const handleTapPanel = useCallback(
+    (char: string, expectedCharIndex: number) => {
+      if (!currentQuestion || !user || roundPhaseRef.current !== 'my_answering') return;
+      if (Array.from(typedPrefix).length !== expectedCharIndex) return;
+
+      const evalRes = evaluatePanelInput(currentQuestion, typedPrefix, char);
+      if (evalRes.status === 'continue') {
+        soundManager.play('tap');
+        setTypedPrefix(evalRes.nextPrefix);
+        // 1文字正解するごとに5秒タイマーをリセット
+        setCharDeadlineAt(Date.now() + CHAR_TIME_LIMIT_MS);
+        return;
+      }
+
+      if (evalRes.status === 'correct') {
+        soundManager.play('correct');
+        setTypedPrefix(currentQuestion.answerReading);
+        setCharDeadlineAt(null);
+        setMyScore((prev) => prev + CORRECT_SCORE);
+
+        const buzzChar = currentBuzzCharRef.current;
+        currentRoundBuzzesRef.current.push({
+          uid: user.uid,
+          charIndex: buzzChar,
+          result: 'correct',
+        });
+
+        showTransientOverlay({ type: 'correct', label: '正解！ +1pt' }, 750);
+        finishRound(
+          currentQuestion,
+          user.uid,
+          `${profile?.nickname ?? 'あなた'} が${buzzChar}文字目で正解！`,
+          true,
+        );
+        return;
+      }
+
+      handleMyFailure('wrong', evalRes.wrongAnswer);
+    },
+    [
+      currentQuestion,
+      finishRound,
+      handleMyFailure,
+      profile?.nickname,
+      showTransientOverlay,
+      typedPrefix,
+      user,
+    ],
+  );
+
+  const handleMyTimeout = useCallback(() => {
+    handleMyFailure('timeout', '時間切れ');
+  }, [handleMyFailure]);
+
+  // 試合開始（セットアップまたは再戦から呼ばれる）
+  const startMatch = useCallback(() => {
+    soundManager.unlock();
+    const categoryFilter = selectedCategory === 'ALL' ? [] : [selectedCategory];
+    const picked = selectQuestionsForMatch(questions, categoryFilter, totalQuestions, 1);
+    if (picked.length === 0) return;
+
+    const effectiveTotal = Math.min(totalQuestions, picked.length);
+    setMatchQuestions(picked);
+    matchQuestionsRef.current = picked;
+    setTotalQuestions(effectiveTotal);
+    totalQuestionsRef.current = effectiveTotal;
+    setMyScore(0);
+    setCpuScore(0);
+    setRoundLogs([]);
+    setStage('playing');
+    startRound(picked, 0, false, cpuSpeed);
+  }, [cpuSpeed, questions, selectedCategory, startRound, totalQuestions]);
+
+  const questionsMap = useMemo(() => {
+    const map = new Map<string, Question>();
+    for (const q of matchQuestions) {
+      map.set(q.id, q);
+    }
+    return map;
+  }, [matchQuestions]);
+
+  if (!user || !profile) return null;
+
+  const cpuName = `CPU（${CPU_SPEED_PROFILES[cpuSpeed].label}）`;
+
+  // ===== 1. セットアップ画面 =====
+  if (stage === 'setup') {
+    const filteredCount =
+      selectedCategory === 'ALL'
+        ? questions.length
+        : questions.filter((q) => q.category === selectedCategory).length;
+
+    const header = (
+      <header className="sticky top-0 z-10 flex items-center justify-between bg-brand-600 px-3.5 py-3 text-white shadow-sm">
+        <button
+          type="button"
+          onClick={() => navigate('/')}
+          className="quiz-tap rounded-lg bg-white/15 px-2.5 py-1.5 text-xs font-bold text-white active:bg-white/25"
+        >
+          ← ホーム
+        </button>
+        <h1 className="text-base font-black">ひとりで練習（PvE）</h1>
+        <MuteToggleButton className="bg-white/15 text-white active:bg-white/25" />
+      </header>
+    );
+
+    return (
+      <AppFrame header={header} bodyClassName="gap-4 p-4">
+        <section className="rounded-2xl bg-white p-4 shadow-card">
+          <p className="text-xs font-bold text-slate-500">出題ジャンル</p>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedCategory('ALL')}
+              className={`quiz-tap rounded-xl px-3 py-2 text-xs font-black transition ${
+                selectedCategory === 'ALL'
+                  ? 'bg-brand-600 text-white shadow-sm'
+                  : 'bg-slate-100 text-slate-600'
+              }`}
+            >
+              全科目（{questions.length}）
+            </button>
+            {categories.map((cat) => {
+              const count = questions.filter((q) => q.category === cat).length;
+              const active = selectedCategory === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat)}
+                  className={`quiz-tap rounded-xl px-3 py-2 text-xs font-bold transition ${
+                    active
+                      ? 'bg-brand-600 text-white shadow-sm'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {cat}（{count}）
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        <section className="rounded-2xl bg-white p-4 shadow-card">
+          <p className="text-xs font-bold text-slate-500">CPUの速さ</p>
+          <div className="mt-2 grid grid-cols-3 gap-2">
+            {CPU_SPEED_LIST.map((item) => {
+              const active = cpuSpeed === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setCpuSpeed(item.id)}
+                  className={`quiz-tap rounded-xl border-2 py-3 text-sm font-black transition ${
+                    active
+                      ? 'border-amber-400 bg-amber-50 text-amber-950'
+                      : 'border-slate-200 bg-slate-50 text-slate-600'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        <section className="rounded-2xl bg-white p-4 shadow-card">
+          <p className="text-xs font-bold text-slate-500">出題数</p>
+          <div className="mt-2 grid grid-cols-3 gap-2">
+            {PVE_QUESTION_COUNTS.map((cnt) => {
+              const active = totalQuestions === cnt;
+              return (
+                <button
+                  key={cnt}
+                  type="button"
+                  onClick={() => setTotalQuestions(cnt)}
+                  className={`quiz-tap rounded-xl border-2 py-2.5 text-sm font-black tabular-nums transition ${
+                    active
+                      ? 'border-brand-500 bg-brand-50 text-brand-700'
+                      : 'border-slate-200 bg-slate-50 text-slate-600'
+                  }`}
+                >
+                  {cnt} 問
+                </button>
+              );
+            })}
+          </div>
+          {filteredCount > 0 && filteredCount < totalQuestions && (
+            <p className="mt-2 text-[11px] font-medium text-amber-700">
+              ※ 選択ジャンルの収録数は {filteredCount} 問のため、最大 {filteredCount} 問での出題になります。
+            </p>
+          )}
+        </section>
+
+        <button
+          type="button"
+          disabled={questionsLoading || filteredCount === 0}
+          onClick={startMatch}
+          className="quiz-tap mt-auto rounded-2xl bg-amber-400 py-4 text-lg font-black text-amber-950 shadow-buzzer transition active:translate-y-0.5 disabled:opacity-50"
+        >
+          {questionsLoading ? '問題データ読み込み中...' : '対戦スタート！'}
+        </button>
+      </AppFrame>
+    );
+  }
+
+  // ===== 2. リザルト画面 =====
+  if (stage === 'finished') {
+    let outcomeType: 'win' | 'lose' | 'draw' = 'draw';
+    let headline = '引き分け';
+    let subHeadline: string | undefined;
+
+    if (myScore > cpuScore) {
+      outcomeType = 'win';
+      headline = 'WIN!';
+      subHeadline = isSuddenDeath ? 'サドンデスを制しました！' : undefined;
+    } else if (myScore < cpuScore) {
+      outcomeType = 'lose';
+      headline = 'LOSE...';
+      subHeadline = '間違えた問題は「間違い履歴」に自動記録されました';
+    } else {
+      const myAvg = calculateAverageCorrectBuzzChar(user.uid, roundLogs);
+      const cpuAvg = calculateAverageCorrectBuzzChar(CPU_PLAYER_ID, roundLogs);
+      if (myAvg < cpuAvg) {
+        outcomeType = 'win';
+        headline = 'WIN!';
+        subHeadline = `同点（平均押下文字数 ${myAvg.toFixed(1)} 文字で勝利）`;
+      } else if (cpuAvg < myAvg) {
+        outcomeType = 'lose';
+        headline = 'LOSE...';
+        subHeadline = `同点（平均押下文字数で惜敗）`;
+      }
+    }
+
+    const header = (
+      <header className="sticky top-0 z-10 flex items-center justify-between bg-brand-600 px-4 py-3 text-white shadow-sm">
+        <h1 className="text-base font-black">対戦結果（PvE）</h1>
+        <MuteToggleButton className="bg-white/15 text-white active:bg-white/25" />
+      </header>
+    );
+
+    return (
+      <AppFrame header={header}>
+        <ResultSummary
+          modeLabel={`ひとりで練習・${cpuName}`}
+          headline={headline}
+          subHeadline={subHeadline}
+          outcomeType={outcomeType}
+          players={[
+            {
+              uid: user.uid,
+              nickname: profile.nickname,
+              iconId: profile.iconId,
+              score: myScore,
+              isMe: true,
+            },
+            {
+              uid: CPU_PLAYER_ID,
+              nickname: cpuName,
+              iconId: CPU_ICON_ID,
+              score: cpuScore,
+              isCpu: true,
+            },
+          ]}
+          roundLogs={roundLogs}
+          questionsMap={questionsMap}
+          myUid={user.uid}
+          rematchLabel="もう一度練習"
+          onRematch={startMatch}
+          onGoHome={() => navigate('/')}
+        />
+      </AppFrame>
+    );
+  }
+
+  // ===== 3. 対戦画面（ナビバー非表示） =====
+  const displayPlayers: DisplayPlayer[] = [
+    {
+      uid: user.uid,
+      nickname: profile.nickname,
+      iconId: profile.iconId,
+      score: myScore,
+      isMe: true,
+      isBuzzed: roundPhase === 'my_answering',
+      isLocked: myLocked,
+    },
+    {
+      uid: CPU_PLAYER_ID,
+      nickname: cpuName,
+      iconId: CPU_ICON_ID,
+      score: cpuScore,
+      isCpu: true,
+      isBuzzed: roundPhase === 'cpu_answering',
+      isLocked: cpuLocked,
+    },
+  ];
+
+  const buzzerMode: BuzzerPanelMode =
+    roundPhase === 'my_answering'
+      ? 'my_answering'
+      : roundPhase === 'cpu_answering'
+        ? 'other_answering'
+        : roundPhase === 'answer_shown'
+          ? 'answer_shown'
+          : myLocked
+            ? 'locked'
+            : 'ready';
+
+  const isLastRound =
+    isSuddenDeath ||
+    (questionIndex + 1 >= totalQuestions &&
+      (myScore !== cpuScore || questionIndex + 1 >= matchQuestions.length));
+
+  const header = (
+    <header className="flex items-center justify-between bg-brand-600 px-3 py-2 text-white">
+      <button
+        type="button"
+        onClick={() => {
+          clearAllTimers();
+          setStage('setup');
+        }}
+        className="quiz-tap rounded-lg bg-white/15 px-2.5 py-1 text-xs font-bold text-white active:bg-white/25"
+      >
+        終了
+      </button>
+      <span className="text-xs font-black tracking-wide">ひとりで練習（PvE）</span>
+      <MuteToggleButton className="h-8 w-8 bg-white/15 text-white active:bg-white/25" />
+    </header>
+  );
+
+  return (
+    <AppFrame header={header} bodyClassName="h-[calc(100dvh-48px)] justify-between overflow-hidden">
+      {/* 上部：プレイヤー枠 */}
+      <PlayerBar players={displayPlayers} mode="1v1" />
+
+      {/* 中央：カード型問題文エリア */}
+      <div className="flex min-h-0 flex-1 flex-col px-3 py-2.5">
+        {currentQuestion && (
+          <QuestionCard
+            question={currentQuestion}
+            questionNumber={Math.min(questionIndex + 1, totalQuestions)}
+            totalQuestions={totalQuestions}
+            isSuddenDeath={isSuddenDeath}
+            visibleCharCount={visibleCharCount}
+            isPausedByBuzz={roundPhase === 'my_answering' || roundPhase === 'cpu_answering'}
+            showAnswer={roundPhase === 'answer_shown'}
+            roundOutcomeText={roundOutcomeText}
+            overlay={overlay}
+            throughRemainingSec={throughRemainingSec}
+          />
+        )}
+      </div>
+
+      {/* 下部：早押しボタン ⇄ 文字パネル＋1文字ごと5秒タイマー */}
+      <div className="px-3 pb-3.5">
+        {currentQuestion && (
+          <BuzzerAndPanel
+            mode={buzzerMode}
+            question={currentQuestion}
+            activeAnswererName={cpuName}
+            typedPrefix={typedPrefix}
+            charDeadlineAt={charDeadlineAt}
+            revealFullReading={revealFullReading}
+            panelSeed={panelSeed}
+            onBuzz={handleMyBuzz}
+            onTapChar={handleTapPanel}
+            onCharTimeout={handleMyTimeout}
+            onSkipToNext={advanceToNextQuestion}
+            nextButtonLabel={isLastRound ? '結果を見る' : '次の問題へ'}
+          />
+        )}
+      </div>
+    </AppFrame>
+  );
+};

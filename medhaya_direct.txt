@@ -1,0 +1,89 @@
+medhaya/
+├── .github/
+│   └── workflows/
+│       └── deploy.yml                       # (Step 1) GitHub Pages自動テスト・ビルド・デプロイ
+├── public/
+│   ├── icons/
+│   │   ├── icon.svg                         # PWAアイコン
+│   │   └── icon-maskable.svg                # PWAマスク可能アイコン
+│   ├── .nojekyll                            # (Step 1) Jekyll無効化（空ファイル）
+│   ├── favicon.svg                          # (Step 1) オリジナルファビコン
+│   ├── manifest.webmanifest                 # (Step 6) 相対パス対応PWAマニフェスト
+│   └── questions.csv                        # (Step 1) マスター問題データ（サンプル20問・13列固定）
+├── src/
+│   ├── config/
+│   │   ├── appConfig.ts                     # (Step 1) アプリ名・CSV URL・ADMIN_UIDS集約
+│   │   └── firebaseConfig.ts                # (Step 1) Firebase Web SDK設定値（プレースホルダー）
+│   ├── types/
+│   │   └── quiz.ts                          # (Step 1) 問題・対戦・ユーザー・履歴・提案の共通型定義
+│   ├── lib/
+│   │   ├── __tests__/
+│   │   │   ├── csvFormatter.test.ts         # CSVフォーマッター単体テスト
+│   │   │   ├── onlineLogic.test.ts          # オンライン対戦ロジック単体テスト
+│   │   │   ├── panelGenerator.test.ts       # (Step 1) パネル生成・判定・CSVパースの単体テスト
+│   │   │   ├── pveEngine.test.ts            # CPU対戦エンジン単体テスト
+│   │   │   └── userAndDate.test.ts          # ユーザー・日付計算単体テスト
+│   │   ├── authErrors.ts                    # 認証エラーメッセージ変換
+│   │   ├── csvFormatter.ts                  # (Step 4) RFC4180準拠CSV 1行生成・エスケープ
+│   │   ├── elo.ts                           # (Step 5) Eloレーティング計算
+│   │   ├── firebase.ts                      # (Step 1) Firebase初期化・未設定ガード・databaseURL検証
+│   │   ├── gameConfig.ts                    # (Step 1) 時間・点数・Elo・ランク・CPU速度などの定数
+│   │   ├── jstDate.ts                       # (Step 2) Asia/Tokyo基準の日付・連続ログイン計算
+│   │   ├── matchmakingService.ts            # (Step 5) RTDBマッチングキュー・競合防止ペアリング
+│   │   ├── mistakes.ts                      # (Step 4) 間違い履歴upsert・絞り込み・克服/削除
+│   │   ├── panelGenerator.ts                # (Step 1) trap_answers優先パネル生成・入力判定・ハイライト分割
+│   │   ├── proposals.ts                     # (Step 4) 問題提案保存・管理者承認/却下
+│   │   ├── pveEngine.ts                     # (Step 3) CPU反応位置・誤答確率シミュレーション
+│   │   ├── questionLoader.ts                # (Step 1) 直接fetch・localStorageキャッシュ・フォールバック
+│   │   ├── questionParser.ts                # (Step 1) BOM除去・RFC4180パース・文字種判定・行検証
+│   │   ├── roomService.ts                   # (Step 5) ルーム管理・runTransaction先着判定・切断処理
+│   │   ├── sampleQuestions.ts               # (Step 1) 通信障害・キャッシュ欠損時の最小内蔵サンプル
+│   │   ├── soundManager.ts                  # (Step 1) Web Audio API合成SE・iOS Safari対応・ミュート永続化
+│   │   └── userProfile.ts                   # (Step 2) Firestoreプロフィール・戦績・ログイン履歴更新
+│   ├── hooks/
+│   │   ├── useAuth.tsx                      # (Step 2) 認証コンテキスト・招待URL復帰・プロフィール購読
+│   │   ├── useQuestions.ts                  # (Step 3) 問題データ読み込み・バックグラウンド更新
+│   │   ├── useRoom.ts                       # (Step 5) 対戦ルーム状態購読・進行計算
+│   │   └── useServerTimeOffset.ts           # (Step 5) RTDB serverTimeOffset購読
+│   ├── components/
+│   │   ├── game/
+│   │   │   ├── BuzzerAndPanel.tsx           # (Step 3) 早押しボタン⇄文字パネル＋1文字5秒ゲージ
+│   │   │   ├── PlayerBar.tsx                # (Step 3) 1v1・最大6人のプレイヤー枠＆回答権強調
+│   │   │   ├── QuestionCard.tsx             # (Step 3) 1文字流し・trigger_wordハイライト・○×演出
+│   │   │   └── ResultSummary.tsx            # (Step 3) 勝敗・押下文字数振り返り・再戦導線
+│   │   ├── icons/
+│   │   │   └── PresetIcons.tsx              # (Step 1) オリジナルプリセットアイコンSVG（10種）
+│   │   ├── layout/
+│   │   │   ├── AppFrame.tsx                 # (Step 2) 縦画面480px中央フレーム・ヘッダー
+│   │   │   └── BottomNav.tsx                # (Step 2) ホーム/間違い履歴/問題提案/プロフィール
+│   │   ├── mistakes/
+│   │   │   └── RevengeModal.tsx             # (Step 4) 文字パネル式 単問リベンジ復習モーダル
+│   │   └── FirebaseUnconfiguredScreen.tsx   # (Step 1) Firebase未設定時の日本語案内画面
+│   ├── pages/
+│   │   ├── AdminProposalsPage.tsx           # (Step 4) #/admin/proposals
+│   │   ├── HomePage.tsx                     # (Step 3) #/
+│   │   ├── LoginPage.tsx                    # (Step 2) #/login
+│   │   ├── MatchmakingPage.tsx              # (Step 5) #/matchmaking
+│   │   ├── MistakesPage.tsx                 # (Step 4) #/mistakes
+│   │   ├── OnboardingPage.tsx               # (Step 2) #/onboarding
+│   │   ├── OnlineGamePage.tsx               # (Step 5) #/game/:roomId
+│   │   ├── ProfilePage.tsx                  # (Step 2) #/profile（厳密に3ブロック）
+│   │   ├── ProposePage.tsx                  # (Step 4) #/propose
+│   │   ├── PveGamePage.tsx                  # (Step 3) #/pve
+│   │   ├── ResetPasswordPage.tsx            # (Step 2) #/reset-password
+│   │   ├── RoomLobbyPage.tsx                # (Step 5) #/room/:roomId
+│   │   └── SignupPage.tsx                   # (Step 2) #/signup
+│   ├── App.tsx                              # (Step 1: 動作検証シェル → Step 2以降: ルーティング統合)
+│   ├── index.css                            # (Step 1) Tailwind CSS・基本ユーティリティ
+│   ├── main.tsx                             # (Step 1) HashRouterマウント
+│   └── vite-env.d.ts                        # (Step 1) Vite型参照
+├── database.rules.json                      # (Step 2) RTDBセキュリティルール
+├── firestore.rules                          # (Step 2) Firestoreセキュリティルール
+├── index.html                               # (Step 1) エントリHTML（相対パスfavicon）
+├── package.json                             # (Step 1) 依存関係・スクリプト定義
+├── postcss.config.js                        # (Step 1) PostCSS設定
+├── README.md                                # (Step 6) Firebase初期設定・公開・CSV更新手順
+├── tailwind.config.js                       # (Step 1) Tailwindテーマ設定
+├── tsconfig.app.json                        # (Step 1) アプリ用TypeScript設定
+├── tsconfig.json                            # (Step 1) TypeScriptルート設定
+└── vite.config.ts                           # (Step 1) base: './' 設定

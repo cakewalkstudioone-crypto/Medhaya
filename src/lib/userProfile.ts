@@ -1,0 +1,177 @@
+import { doc, getDoc, setDoc, updateDoc, type DocumentData } from 'firebase/firestore';
+import { DEFAULT_ICON_ID, PRESET_ICONS } from '../components/icons/PresetIcons';
+import type { UserProfile } from '../types/quiz';
+import { requireDb } from './firebase';
+import { ELO_INITIAL_RATING } from './gameConfig';
+import { calculateNextLoginStreak, getJstDateString } from './jstDate';
+
+export const NICKNAME_MIN_LENGTH = 2;
+export const NICKNAME_MAX_LENGTH = 12;
+
+// 禁止制御文字（ASCII制御文字・DEL・C1制御文字・ゼロ幅文字・BOM）
+const FORBIDDEN_CONTROL_CHARS_REGEX = /[\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]/g;
+
+/**
+ * 制御文字を除去し、前後の半角・全角空白をトリムする
+ */
+export function sanitizeNickname(raw: string): string {
+  return raw
+    .replace(FORBIDDEN_CONTROL_CHARS_REGEX, '')
+    .replace(/^[\s\u3000]+|[\s\u3000]+$/g, '');
+}
+
+export type NicknameValidationResult =
+  | { ok: true; value: string }
+  | { ok: false; error: string };
+
+export function validateNickname(raw: string): NicknameValidationResult {
+  const sanitized = sanitizeNickname(raw);
+  const length = Array.from(sanitized).length;
+
+  if (length === 0) {
+    return { ok: false, error: 'ニックネームを入力してください。' };
+  }
+  if (length < NICKNAME_MIN_LENGTH) {
+    return {
+      ok: false,
+      error: `ニックネームは${NICKNAME_MIN_LENGTH}文字以上で入力してください。`,
+    };
+  }
+  if (length > NICKNAME_MAX_LENGTH) {
+    return {
+      ok: false,
+      error: `ニックネームは${NICKNAME_MAX_LENGTH}文字以内で入力してください。`,
+    };
+  }
+  return { ok: true, value: sanitized };
+}
+
+export function normalizeIconId(iconId: string): string {
+  const exists = PRESET_ICONS.some((icon) => icon.id === iconId);
+  return exists ? iconId : DEFAULT_ICON_ID;
+}
+
+export function parseUserProfileDoc(data: DocumentData | undefined): UserProfile | null {
+  if (!data || typeof data.nickname !== 'string') return null;
+  const now = Date.now();
+  return {
+    nickname: data.nickname,
+    iconId: typeof data.iconId === 'string' ? normalizeIconId(data.iconId) : DEFAULT_ICON_ID,
+    rating: typeof data.rating === 'number' ? data.rating : ELO_INITIAL_RATING,
+    wins: typeof data.wins === 'number' ? data.wins : 0,
+    losses: typeof data.losses === 'number' ? data.losses : 0,
+    draws: typeof data.draws === 'number' ? data.draws : 0,
+    currentStreak: typeof data.currentStreak === 'number' ? data.currentStreak : 0,
+    maxStreak: typeof data.maxStreak === 'number' ? data.maxStreak : 0,
+    lastLoginAt: typeof data.lastLoginAt === 'number' ? data.lastLoginAt : now,
+    lastLoginDateJst:
+      typeof data.lastLoginDateJst === 'string' ? data.lastLoginDateJst : getJstDateString(now),
+    loginStreak: typeof data.loginStreak === 'number' && data.loginStreak >= 1 ? data.loginStreak : 1,
+    createdAt: typeof data.createdAt === 'number' ? data.createdAt : now,
+    updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : now,
+  };
+}
+
+export async function fetchUserProfile(uid: string): Promise<UserProfile | null> {
+  const db = requireDb();
+  const snap = await getDoc(doc(db, 'users', uid));
+  if (!snap.exists()) return null;
+  return parseUserProfileDoc(snap.data());
+}
+
+/**
+ * 初回オンボーディングで users/{uid} を新規作成する（emailは保存しない）
+ */
+export async function createUserProfile(
+  uid: string,
+  rawNickname: string,
+  rawIconId: string,
+): Promise<UserProfile> {
+  const validation = validateNickname(rawNickname);
+  if (!validation.ok) {
+    throw new Error(validation.error);
+  }
+
+  const db = requireDb();
+  const now = Date.now();
+  const profile: UserProfile = {
+    nickname: validation.value,
+    iconId: normalizeIconId(rawIconId),
+    rating: ELO_INITIAL_RATING,
+    wins: 0,
+    losses: 0,
+    draws: 0,
+    currentStreak: 0,
+    maxStreak: 0,
+    lastLoginAt: now,
+    lastLoginDateJst: getJstDateString(now),
+    loginStreak: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await setDoc(doc(db, 'users', uid), profile);
+  return profile;
+}
+
+/**
+ * ログイン時・ホーム表示時にログイン履歴とJST連続ログイン日数を更新する
+ */
+export async function touchUserLogin(
+  uid: string,
+  currentProfile: UserProfile,
+  options: { force?: boolean } = {},
+): Promise<void> {
+  const now = Date.now();
+  const streakResult = calculateNextLoginStreak(
+    currentProfile.lastLoginDateJst,
+    currentProfile.loginStreak,
+    now,
+  );
+
+  // 同日かつ直近60秒以内に更新済みなら不要な書き込みをスキップ
+  if (
+    !options.force &&
+    !streakResult.dateChanged &&
+    now - currentProfile.lastLoginAt < 60_000
+  ) {
+    return;
+  }
+
+  const db = requireDb();
+  await updateDoc(doc(db, 'users', uid), {
+    lastLoginAt: now,
+    lastLoginDateJst: streakResult.nextDateJst,
+    loginStreak: streakResult.nextStreak,
+    updatedAt: now,
+  });
+}
+
+export async function updateUserNickname(uid: string, rawNickname: string): Promise<string> {
+  const validation = validateNickname(rawNickname);
+  if (!validation.ok) {
+    throw new Error(validation.error);
+  }
+  const db = requireDb();
+  await updateDoc(doc(db, 'users', uid), {
+    nickname: validation.value,
+    updatedAt: Date.now(),
+  });
+  return validation.value;
+}
+
+export async function updateUserIcon(uid: string, rawIconId: string): Promise<string> {
+  const iconId = normalizeIconId(rawIconId);
+  const db = requireDb();
+  await updateDoc(doc(db, 'users', uid), {
+    iconId,
+    updatedAt: Date.now(),
+  });
+  return iconId;
+}
+
+export function calculateWinRatePercent(wins: number, losses: number): number {
+  const decided = wins + losses;
+  if (decided <= 0) return 0;
+  return Math.round((wins / decided) * 1000) / 10;
+}
