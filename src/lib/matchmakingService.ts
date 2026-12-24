@@ -11,6 +11,7 @@ import {
 import type { Question } from '../types/quiz';
 import { requireRtdb } from './firebase';
 import {
+  MATCHMAKING_ANY_RATING_AFTER_MS,
   MATCHMAKING_EXPAND_INTERVAL_MS,
   MATCHMAKING_EXPAND_STEP,
   MATCHMAKING_INITIAL_RANGE,
@@ -28,12 +29,30 @@ export interface MatchmakingQueueEntry {
 }
 
 /**
- * 経過時間に応じた許容レート幅を返す（初期±300 → 5秒ごとに+150拡大）
+ * 経過時間に応じた段階的な許容レート幅を返す（初期±300 → 5秒ごとに+150拡大）
  */
 export function getMatchmakingRatingRange(elapsedMs: number): number {
   const safeElapsed = Math.max(0, elapsedMs);
   const expandCount = Math.floor(safeElapsed / MATCHMAKING_EXPAND_INTERVAL_MS);
   return MATCHMAKING_INITIAL_RANGE + expandCount * MATCHMAKING_EXPAND_STEP;
+}
+
+/**
+ * 一定時間以上経過して「レート無視（全レート帯）」モードに入っているか判定する
+ */
+export function isAnyRatingMatchmaking(elapsedMs: number): boolean {
+  return Math.max(0, elapsedMs) >= MATCHMAKING_ANY_RATING_AFTER_MS;
+}
+
+/**
+ * 実マッチ判定に使う許容レート幅を返す。
+ * MATCHMAKING_ANY_RATING_AFTER_MS（8秒）以降は Infinity（レート無視）となる。
+ */
+export function getEffectiveMatchmakingRatingRange(elapsedMs: number): number {
+  if (isAnyRatingMatchmaking(elapsedMs)) {
+    return Number.POSITIVE_INFINITY;
+  }
+  return getMatchmakingRatingRange(elapsedMs);
 }
 
 function parseQueueEntry(uid: string, raw: unknown): MatchmakingQueueEntry | null {
@@ -100,6 +119,7 @@ export function subscribeOwnMatchmakingEntry(
 
 /**
  * 近いレートの待機ユーザーを探索し、トランザクションで二重マッチを防ぎつつルームを生成する。
+ * 自分または相手のどちらかが一定時間以上待機している場合はレート差を無視してペアリングする。
  * 対称デッドロックを避けるため、UIDの辞書順で小さい側がペアリングを開始する。
  */
 export async function tryPairInMatchmaking(
@@ -121,7 +141,15 @@ export async function tryPairInMatchmaking(
     if (!entry || entry.status !== 'waiting') continue;
     // 45秒以上古いゴースト残骸は除外
     if (entry.joinedAt > 0 && serverNowMs - entry.joinedAt > 45_000) continue;
-    if (Math.abs(entry.rating - me.rating) > allowedRange) continue;
+
+    // 自分または相手の待機時間に応じて許容範囲を拡大（8秒以降は Infinity でレート無視）
+    const peerElapsedMs = entry.joinedAt > 0 ? Math.max(0, serverNowMs - entry.joinedAt) : 0;
+    const effectiveRange = Math.max(
+      allowedRange,
+      getEffectiveMatchmakingRatingRange(peerElapsedMs),
+    );
+    if (Math.abs(entry.rating - me.rating) > effectiveRange) continue;
+
     // 両者同時起動の競合を避けるため、小さいUID側がイニシエートする
     if (me.uid > uid) continue;
     candidates.push(entry);
@@ -129,7 +157,7 @@ export async function tryPairInMatchmaking(
 
   if (candidates.length === 0) return null;
 
-  // レート差が最も近い相手を優先
+  // 複数候補がいる場合は常にレート差が最も近い相手を優先
   candidates.sort(
     (a, b) => Math.abs(a.rating - me.rating) - Math.abs(b.rating - me.rating),
   );
@@ -209,7 +237,6 @@ export async function tryPairInMatchmaking(
       );
       return newRoomId;
     } catch (error) {
-      // 万一ルーム作成に失敗したら自分の状態を waiting へ戻して再試行できるようにする
       await runTransaction(
         myRef,
         (current: unknown) => {
