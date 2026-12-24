@@ -67,6 +67,10 @@
           ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()",
           ".validate": "!newData.exists() || newData.isString()"
         },
+        "multiBuzzEndAt": {
+          ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()",
+          ".validate": "!newData.exists() || newData.isNumber()"
+        },
         "players": {
           "$uid": {
             ".write": "auth != null && auth.uid == $uid",
@@ -87,6 +91,13 @@
         "currentBuzz": {
           ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()",
           ".validate": "!newData.exists() || (newData.hasChildren(['uid', 'buzzedAt', 'charIndex', 'typedPrefix', 'charDeadlineAt']) && (data.exists() ? (newData.child('uid').val() == data.child('uid').val() && data.child('uid').val() == auth.uid) : newData.child('uid').val() == auth.uid))"
+        },
+        "multiBuzzes": {
+          ".write": "auth != null && !newData.exists() && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()",
+          "$uid": {
+            ".write": "auth != null && (auth.uid == $uid || (!newData.exists() && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()))",
+            ".validate": "!newData.exists() || (newData.hasChildren(['uid', 'buzzedAt', 'charIndex', 'typedPrefix', 'charDeadlineAt', 'status']) && newData.child('uid').val() == $uid && (newData.child('status').val() == 'answering' || newData.child('status').val() == 'correct' || newData.child('status').val() == 'wrong' || newData.child('status').val() == 'timeout'))"
+          }
         },
         "roundLogs": {
           ".write": "auth != null && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()"
