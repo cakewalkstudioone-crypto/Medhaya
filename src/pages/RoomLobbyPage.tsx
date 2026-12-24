@@ -7,7 +7,9 @@ import { useQuestions } from '../hooks/useQuestions';
 import { useRoom, useRoomPresence } from '../hooks/useRoom';
 import { copyTextToClipboard } from '../lib/csvFormatter';
 import {
+  MAX_CUSTOM_QUESTIONS,
   MAX_MULTI_PLAYERS,
+  MIN_CUSTOM_QUESTIONS,
   MIN_MULTI_PLAYERS,
   MULTI_QUESTION_COUNTS,
 } from '../lib/gameConfig';
@@ -22,6 +24,10 @@ import {
   updateMultiRoomSettings,
 } from '../lib/roomService';
 import { soundManager } from '../lib/soundManager';
+
+function isPresetMultiCount(count: number): boolean {
+  return (MULTI_QUESTION_COUNTS as readonly number[]).includes(count);
+}
 
 export const RoomLobbyPage: React.FC = () => {
   const { roomId: rawRoomId } = useParams<{ roomId: string }>();
@@ -45,9 +51,23 @@ export const RoomLobbyPage: React.FC = () => {
   const [copyMessage, setCopyMessage] = useState<string | null>(null);
   const [starting, setStarting] = useState<boolean>(false);
 
+  // 任意問題数UIステート
+  const [showCustomCount, setShowCustomCount] = useState<boolean>(false);
+  const [customCountInput, setCustomCountInput] = useState<string>('15');
+
   const isMeInRoom = Boolean(room && user && room.players[user.uid]);
 
   useRoomPresence(validRoomId, user?.uid, Boolean(validRoomId && isMeInRoom));
+
+  // ルームの問題数がプリセット以外の値になっていたら任意入力欄へ同期
+  useEffect(() => {
+    if (!room) return;
+    const total = room.settings.totalQuestions;
+    if (!isPresetMultiCount(total)) {
+      setShowCustomCount(true);
+      setCustomCountInput(String(total));
+    }
+  }, [room?.settings.totalQuestions]);
 
   // ルームに入室（未参加かつ定員内なら自動参加）
   useEffect(() => {
@@ -93,6 +113,16 @@ export const RoomLobbyPage: React.FC = () => {
       navigate(`/game/${validRoomId}`, { replace: true });
     }
   }, [navigate, room, user, validRoomId]);
+
+  const parsedCustomCount = useMemo(() => {
+    const trimmed = customCountInput.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const value = Number(trimmed);
+    if (!Number.isInteger(value) || value < MIN_CUSTOM_QUESTIONS || value > MAX_CUSTOM_QUESTIONS) {
+      return null;
+    }
+    return value;
+  }, [customCountInput]);
 
   const handleCreateRoom = async () => {
     if (!user || !profile) return;
@@ -173,6 +203,36 @@ export const RoomLobbyPage: React.FC = () => {
       ...room.settings,
       totalQuestions: count,
     });
+  };
+
+  const handleSelectPresetCount = (count: number) => {
+    setShowCustomCount(false);
+    handleChangeQuestionCount(count);
+  };
+
+  const handleSelectCustomMode = () => {
+    if (!room || !user || room.hostUid !== user.uid) return;
+    setShowCustomCount(true);
+    if (parsedCustomCount !== null) {
+      handleChangeQuestionCount(parsedCustomCount);
+    }
+  };
+
+  const handleCustomCountChange = (raw: string) => {
+    setCustomCountInput(raw);
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return;
+    const val = Number(trimmed);
+    if (Number.isInteger(val) && val >= MIN_CUSTOM_QUESTIONS && val <= MAX_CUSTOM_QUESTIONS) {
+      handleChangeQuestionCount(val);
+    }
+  };
+
+  const adjustCustomCount = (delta: number) => {
+    const base = parsedCustomCount ?? room?.settings.totalQuestions ?? 10;
+    const next = Math.min(MAX_CUSTOM_QUESTIONS, Math.max(MIN_CUSTOM_QUESTIONS, base + delta));
+    setCustomCountInput(String(next));
+    handleChangeQuestionCount(next);
   };
 
   const handleToggleReady = () => {
@@ -325,6 +385,8 @@ export const RoomLobbyPage: React.FC = () => {
     room.settings.categories.length === 0
       ? questions.length
       : questions.filter((q) => room.settings.categories.includes(q.category)).length;
+  const isCustomActive = showCustomCount || !isPresetMultiCount(room.settings.totalQuestions);
+  const isCustomInvalid = isHost && isCustomActive && parsedCustomCount === null;
 
   const header = (
     <header className="sticky top-0 z-10 flex items-center justify-between bg-emerald-600 px-3.5 py-3 text-white shadow-sm">
@@ -460,13 +522,13 @@ export const RoomLobbyPage: React.FC = () => {
         <p className="mt-3 text-[11px] font-bold text-slate-500">問題数</p>
         <div className="mt-1.5 grid grid-cols-3 gap-2">
           {MULTI_QUESTION_COUNTS.map((cnt) => {
-            const active = room.settings.totalQuestions === cnt;
+            const active = !isCustomActive && room.settings.totalQuestions === cnt;
             return (
               <button
                 key={cnt}
                 type="button"
                 disabled={!isHost}
-                onClick={() => handleChangeQuestionCount(cnt)}
+                onClick={() => handleSelectPresetCount(cnt)}
                 className={`quiz-tap rounded-xl border-2 py-2 text-sm font-black tabular-nums transition disabled:opacity-80 ${
                   active
                     ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
@@ -477,7 +539,84 @@ export const RoomLobbyPage: React.FC = () => {
               </button>
             );
           })}
+
+          <button
+            type="button"
+            disabled={!isHost}
+            onClick={handleSelectCustomMode}
+            className={`quiz-tap rounded-xl border-2 py-2 text-sm font-black transition disabled:opacity-80 ${
+              isCustomActive
+                ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
+                : 'border-slate-200 bg-slate-50 text-slate-600'
+            }`}
+          >
+            {!isHost && isCustomActive ? `任意 (${room.settings.totalQuestions}問)` : '任意'}
+          </button>
         </div>
+
+        {isHost && isCustomActive && (
+          <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="room-custom-count"
+                className="text-xs font-bold text-slate-600"
+              >
+                問題数（{MIN_CUSTOM_QUESTIONS}〜{MAX_CUSTOM_QUESTIONS}）
+              </label>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="問題数を1減らす"
+                  onClick={() => adjustCustomCount(-1)}
+                  className="quiz-tap flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-base font-black text-slate-700 active:bg-slate-100"
+                >
+                  −
+                </button>
+                <input
+                  id="room-custom-count"
+                  type="number"
+                  inputMode="numeric"
+                  min={MIN_CUSTOM_QUESTIONS}
+                  max={MAX_CUSTOM_QUESTIONS}
+                  value={customCountInput}
+                  onChange={(e) => handleCustomCountChange(e.target.value)}
+                  className="w-16 rounded-lg border border-slate-300 bg-white py-1.5 text-center text-sm font-black text-slate-800 tabular-nums focus:border-emerald-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  aria-label="問題数を1増やす"
+                  onClick={() => adjustCustomCount(1)}
+                  className="quiz-tap flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-base font-black text-slate-700 active:bg-slate-100"
+                >
+                  ＋
+                </button>
+              </div>
+            </div>
+
+            {filteredQuestionCount > 0 && (
+              <div className="mt-2 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const allCount = Math.min(MAX_CUSTOM_QUESTIONS, filteredQuestionCount);
+                    setCustomCountInput(String(allCount));
+                    handleChangeQuestionCount(allCount);
+                  }}
+                  className="quiz-tap rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200 active:bg-emerald-50"
+                >
+                  選択ジャンル全問（{Math.min(MAX_CUSTOM_QUESTIONS, filteredQuestionCount)}問）をセット
+                </button>
+              </div>
+            )}
+
+            {parsedCustomCount === null && (
+              <p className="mt-1.5 text-[11px] font-bold text-rose-600">
+                {MIN_CUSTOM_QUESTIONS}〜{MAX_CUSTOM_QUESTIONS} の半角数字を入力してください。
+              </p>
+            )}
+          </div>
+        )}
+
         {filteredQuestionCount > 0 && filteredQuestionCount < room.settings.totalQuestions && (
           <p className="mt-2 text-[11px] text-amber-700">
             ※ 選択ジャンルの収録数は {filteredQuestionCount} 問のため、最大 {filteredQuestionCount} 問になります。
@@ -511,7 +650,8 @@ export const RoomLobbyPage: React.FC = () => {
                 starting ||
                 questionsLoading ||
                 filteredQuestionCount === 0 ||
-                onlineCount < MIN_MULTI_PLAYERS
+                onlineCount < MIN_MULTI_PLAYERS ||
+                isCustomInvalid
               }
               onClick={() => void handleStartGame()}
               className="quiz-tap w-full rounded-2xl bg-amber-400 py-4 text-lg font-black text-amber-950 shadow-buzzer transition active:translate-y-0.5 disabled:opacity-50"
