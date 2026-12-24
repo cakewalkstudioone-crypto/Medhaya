@@ -53,7 +53,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
       <div className="flex items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span
-            className={`rounded-md px-2 py-0.5 text-xs font-black tabular-nums ${
+            className={`rounded-md px-2.5 py-0.5 text-xs font-black tabular-nums ${
               isSuddenDeath
                 ? 'bg-rose-600 text-white'
                 : 'bg-brand-600 text-white'
@@ -70,20 +70,20 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
         </div>
 
         {!showAnswer && isFullTextVisible && throughRemainingSec != null && (
-          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-black text-slate-600 tabular-nums">
+          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-black text-slate-600 tabular-nums">
             残り {throughRemainingSec.toFixed(1)}s
           </span>
         )}
         {!showAnswer && isPausedByBuzz && (
-          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-black text-amber-800">
+          <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-black text-amber-800">
             STOP ({clampedCount}文字)
           </span>
         )}
       </div>
 
-      {/* 問題文エリア */}
-      <div className="mt-3 flex-1 overflow-y-auto">
-        <p className="text-[17px] font-bold leading-[1.7] tracking-[0.01em] text-slate-800">
+      {/* 問題文エリア（大きく見やすく表示） */}
+      <div className="mt-3.5 flex-1 overflow-y-auto">
+        <p className="text-[21px] font-black leading-[1.65] tracking-[0.01em] text-slate-900">
           {showAnswer && triggerSeg?.found ? (
             <>
               {triggerSeg.before}
@@ -96,23 +96,23 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
             <>
               {displayedText}
               {!showAnswer && !isPausedByBuzz && !isFullTextVisible && (
-                <span className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-brand-500 align-middle" />
+                <span className="ml-1 inline-block h-5 w-2 animate-pulse rounded-sm bg-brand-500 align-middle" />
               )}
             </>
           )}
         </p>
       </div>
 
-      {/* ラウンド終了後：正解・解説コンパクト表示 */}
+      {/* ラウンド終了後：正解・解説表示 */}
       {showAnswer && (
-        <div className="mt-3 rounded-xl border border-brand-100 bg-brand-50/70 p-3">
+        <div className="mt-3 rounded-xl border border-brand-100 bg-brand-50/75 p-3.5">
           {roundOutcomeText && (
-            <p className="mb-1 text-[11px] font-black text-brand-700">{roundOutcomeText}</p>
+            <p className="mb-1 text-xs font-black text-brand-700">{roundOutcomeText}</p>
           )}
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <span className="text-[11px] font-bold text-slate-500">正解</span>
-            <span className="text-base font-black text-slate-900">{question.displayAnswer}</span>
-            <span className="text-xs font-bold text-slate-500">({question.answerReading})</span>
+            <span className="text-xs font-bold text-slate-500">正解</span>
+            <span className="text-lg font-black text-slate-900">{question.displayAnswer}</span>
+            <span className="text-sm font-bold text-slate-600">({question.answerReading})</span>
           </div>
           {question.aliases.length > 0 && (
             <p className="mt-0.5 text-[11px] font-medium text-slate-500">
