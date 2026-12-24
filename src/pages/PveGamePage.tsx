@@ -37,6 +37,10 @@ import {
   type CpuRoundPlan,
 } from '../lib/pveEngine';
 import { soundManager } from '../lib/soundManager';
+import {
+  applyPveRatedMatchResult,
+  type PveRatingUpdateResult,
+} from '../lib/userProfile';
 import type { BuzzLogEntry, CpuSpeedId, Question, RoundLog } from '../types/quiz';
 
 type PveStage = 'setup' | 'playing' | 'finished';
@@ -52,19 +56,67 @@ const CPU_LEVEL_STYLE: Record<
   slow: {
     active: 'border-emerald-500 bg-emerald-50 text-emerald-950 shadow-sm',
     badge: 'bg-emerald-100 text-emerald-700',
-    tag: '入門',
+    tag: '練習用',
   },
   normal: {
     active: 'border-amber-500 bg-amber-50 text-amber-950 shadow-sm',
     badge: 'bg-amber-100 text-amber-800',
-    tag: '標準',
+    tag: 'レート対象',
   },
   fast: {
     active: 'border-rose-500 bg-rose-50 text-rose-950 shadow-sm',
     badge: 'bg-rose-100 text-rose-700',
-    tag: '最強',
+    tag: 'レート対象',
   },
 };
+
+function resolvePveOutcome(
+  myUid: string,
+  myScore: number,
+  cpuScore: number,
+  isSuddenDeath: boolean,
+  roundLogs: readonly RoundLog[],
+): {
+  outcomeType: 'win' | 'lose' | 'draw';
+  headline: string;
+  subHeadline?: string;
+} {
+  if (myScore > cpuScore) {
+    return {
+      outcomeType: 'win',
+      headline: 'WIN!',
+      subHeadline: isSuddenDeath ? 'サドンデスを制しました！' : undefined,
+    };
+  }
+  if (myScore < cpuScore) {
+    return {
+      outcomeType: 'lose',
+      headline: 'LOSE...',
+      subHeadline: '間違えた問題は「間違い履歴」に自動記録されました',
+    };
+  }
+
+  const myAvg = calculateAverageCorrectBuzzChar(myUid, roundLogs);
+  const cpuAvg = calculateAverageCorrectBuzzChar(CPU_PLAYER_ID, roundLogs);
+  if (myAvg < cpuAvg) {
+    return {
+      outcomeType: 'win',
+      headline: 'WIN!',
+      subHeadline: `同点（平均押下文字数 ${myAvg.toFixed(1)} 文字で勝利）`,
+    };
+  }
+  if (cpuAvg < myAvg) {
+    return {
+      outcomeType: 'lose',
+      headline: 'LOSE...',
+      subHeadline: '同点（平均押下文字数で惜敗）',
+    };
+  }
+  return {
+    outcomeType: 'draw',
+    headline: '引き分け',
+  };
+}
 
 export const PveGamePage: React.FC = () => {
   const { user, profile } = useAuth();
@@ -87,6 +139,7 @@ export const PveGamePage: React.FC = () => {
   const [myScore, setMyScore] = useState<number>(0);
   const [cpuScore, setCpuScore] = useState<number>(0);
   const [roundLogs, setRoundLogs] = useState<RoundLog[]>([]);
+  const [ratingResult, setRatingResult] = useState<PveRatingUpdateResult | null>(null);
 
   // 1問ごとの進行ステート
   const [roundPhase, setRoundPhase] = useState<RoundPhase>('reading');
@@ -109,6 +162,7 @@ export const PveGamePage: React.FC = () => {
   const currentBuzzCharRef = useRef<number>(0);
   const currentRoundBuzzesRef = useRef<BuzzLogEntry[]>([]);
   const myMistakeRecordedInRoundRef = useRef<boolean>(false);
+  const ratingAppliedForMatchRef = useRef<boolean>(false);
   const roundPhaseRef = useRef<RoundPhase>('reading');
   const visibleCharCountRef = useRef<number>(0);
   const myLockedRef = useRef<boolean>(false);
@@ -150,6 +204,7 @@ export const PveGamePage: React.FC = () => {
     questionCountMode === 'preset' ? presetQuestions : parsedCustomCount;
 
   const currentQuestion: Question | null = matchQuestions[questionIndex] ?? null;
+  const cpuProfile = CPU_SPEED_PROFILES[cpuSpeed];
 
   const clearAllTimers = useCallback(() => {
     if (cpuStepTimerRef.current !== null) {
@@ -175,6 +230,34 @@ export const PveGamePage: React.FC = () => {
       clearAllTimers();
     };
   }, [clearAllTimers]);
+
+  // 研修医・教授との試合終了時にレート・ランクを集計してFirestoreへ反映
+  useEffect(() => {
+    if (stage !== 'finished' || !user) return;
+    if (!cpuProfile.rated) return;
+    if (ratingAppliedForMatchRef.current) return;
+
+    ratingAppliedForMatchRef.current = true;
+    const resolved = resolvePveOutcome(
+      user.uid,
+      myScore,
+      cpuScore,
+      isSuddenDeath,
+      roundLogs,
+    );
+
+    void applyPveRatedMatchResult(
+      user.uid,
+      cpuProfile.virtualRating,
+      resolved.outcomeType,
+    )
+      .then((res) => {
+        setRatingResult(res);
+      })
+      .catch((err) => {
+        console.warn('[MedHaya] PvEレート集計に失敗しました:', err);
+      });
+  }, [cpuProfile, cpuScore, isSuddenDeath, myScore, roundLogs, stage, user]);
 
   const showTransientOverlay = useCallback((nextOverlay: QuestionFeedbackOverlay, durationMs = 850) => {
     if (overlayTimerRef.current !== null) {
@@ -619,6 +702,8 @@ export const PveGamePage: React.FC = () => {
     if (picked.length === 0) return;
 
     const effectiveTotal = Math.min(requestedQuestions, picked.length);
+    ratingAppliedForMatchRef.current = false;
+    setRatingResult(null);
     setMatchQuestions(picked);
     matchQuestionsRef.current = picked;
     setActiveTotalQuestions(effectiveTotal);
@@ -646,7 +731,7 @@ export const PveGamePage: React.FC = () => {
 
   if (!user || !profile) return null;
 
-  const cpuName = `CPU（${CPU_SPEED_PROFILES[cpuSpeed].label}）`;
+  const cpuName = `CPU（${cpuProfile.label}）`;
 
   // ===== 1. セットアップ画面 =====
   if (stage === 'setup') {
@@ -707,7 +792,12 @@ export const PveGamePage: React.FC = () => {
         </section>
 
         <section className="rounded-2xl bg-white p-4 shadow-card">
-          <p className="text-xs font-bold text-slate-500">CPUレベル</p>
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-bold text-slate-500">CPUレベル</p>
+            <span className="text-[10px] font-bold text-amber-700">
+              研修医・教授はランク＆レート集計対象
+            </span>
+          </div>
           <div className="mt-2 grid grid-cols-3 gap-2">
             {CPU_SPEED_LIST.map((item) => {
               const active = cpuSpeed === item.id;
@@ -731,6 +821,9 @@ export const PveGamePage: React.FC = () => {
                     {style.tag}
                   </span>
                   <span className="mt-1.5 text-sm font-black leading-tight">{item.label}</span>
+                  <span className="mt-0.5 text-[10px] font-bold tabular-nums opacity-70">
+                    {item.rated ? `想定 R${item.virtualRating}` : 'レート変動なし'}
+                  </span>
                   <span className="mt-1 text-[10px] font-bold leading-tight opacity-75">
                     {item.subtitle}
                   </span>
@@ -863,35 +956,19 @@ export const PveGamePage: React.FC = () => {
 
   // ===== 2. リザルト画面 =====
   if (stage === 'finished') {
-    let outcomeType: 'win' | 'lose' | 'draw' = 'draw';
-    let headline = '引き分け';
-    let subHeadline: string | undefined;
-
-    if (myScore > cpuScore) {
-      outcomeType = 'win';
-      headline = 'WIN!';
-      subHeadline = isSuddenDeath ? 'サドンデスを制しました！' : undefined;
-    } else if (myScore < cpuScore) {
-      outcomeType = 'lose';
-      headline = 'LOSE...';
-      subHeadline = '間違えた問題は「間違い履歴」に自動記録されました';
-    } else {
-      const myAvg = calculateAverageCorrectBuzzChar(user.uid, roundLogs);
-      const cpuAvg = calculateAverageCorrectBuzzChar(CPU_PLAYER_ID, roundLogs);
-      if (myAvg < cpuAvg) {
-        outcomeType = 'win';
-        headline = 'WIN!';
-        subHeadline = `同点（平均押下文字数 ${myAvg.toFixed(1)} 文字で勝利）`;
-      } else if (cpuAvg < myAvg) {
-        outcomeType = 'lose';
-        headline = 'LOSE...';
-        subHeadline = `同点（平均押下文字数で惜敗）`;
-      }
-    }
+    const resolved = resolvePveOutcome(
+      user.uid,
+      myScore,
+      cpuScore,
+      isSuddenDeath,
+      roundLogs,
+    );
 
     const header = (
       <header className="sticky top-0 z-10 flex items-center justify-between bg-brand-600 px-4 py-3 text-white shadow-sm">
-        <h1 className="text-base font-black">対戦結果（PvE）</h1>
+        <h1 className="text-base font-black">
+          {cpuProfile.rated ? '対戦結果（PvE・レート戦）' : '対戦結果（PvE）'}
+        </h1>
         <MuteToggleButton className="bg-white/15 text-white active:bg-white/25" />
       </header>
     );
@@ -899,10 +976,11 @@ export const PveGamePage: React.FC = () => {
     return (
       <AppFrame header={header}>
         <ResultSummary
-          modeLabel={`ひとりで練習・${cpuName}`}
-          headline={headline}
-          subHeadline={subHeadline}
-          outcomeType={outcomeType}
+          modeLabel={`ひとりで練習・${cpuName}${cpuProfile.rated ? `（R${cpuProfile.virtualRating}）` : ''}`}
+          headline={resolved.headline}
+          subHeadline={resolved.subHeadline}
+          outcomeType={resolved.outcomeType}
+          currentStreak={ratingResult?.currentStreak}
           players={[
             {
               uid: user.uid,
@@ -910,6 +988,8 @@ export const PveGamePage: React.FC = () => {
               iconId: profile.iconId,
               score: myScore,
               isMe: true,
+              ratingBefore: ratingResult?.ratingBefore,
+              ratingDelta: ratingResult?.ratingDelta,
             },
             {
               uid: CPU_PLAYER_ID,
@@ -922,7 +1002,7 @@ export const PveGamePage: React.FC = () => {
           roundLogs={roundLogs}
           questionsMap={questionsMap}
           myUid={user.uid}
-          rematchLabel="もう一度練習"
+          rematchLabel="もう一度対戦"
           onRematch={startMatch}
           onGoHome={() => navigate('/')}
         />
@@ -937,6 +1017,7 @@ export const PveGamePage: React.FC = () => {
       nickname: profile.nickname,
       iconId: profile.iconId,
       score: myScore,
+      rating: cpuProfile.rated ? profile.rating : undefined,
       isMe: true,
       isBuzzed: roundPhase === 'my_answering',
       isLocked: myLocked,
@@ -946,6 +1027,7 @@ export const PveGamePage: React.FC = () => {
       nickname: cpuName,
       iconId: CPU_ICON_ID,
       score: cpuScore,
+      rating: cpuProfile.rated ? cpuProfile.virtualRating : undefined,
       isCpu: true,
       isBuzzed: roundPhase === 'cpu_answering',
       isLocked: cpuLocked,
@@ -980,7 +1062,9 @@ export const PveGamePage: React.FC = () => {
       >
         終了
       </button>
-      <span className="text-xs font-black tracking-wide">ひとりで練習（PvE）</span>
+      <span className="text-xs font-black tracking-wide">
+        {cpuProfile.rated ? `ひとりで対戦（${cpuProfile.label}・レート戦）` : 'ひとりで練習（医学生）'}
+      </span>
       <MuteToggleButton className="h-8 w-8 bg-white/15 text-white active:bg-white/25" />
     </header>
   );
