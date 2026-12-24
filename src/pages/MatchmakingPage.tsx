@@ -5,10 +5,13 @@ import { AppFrame, MuteToggleButton } from '../components/layout/AppFrame';
 import { useAuth } from '../hooks/useAuth';
 import { useQuestions } from '../hooks/useQuestions';
 import { useServerTimeOffset } from '../hooks/useServerTimeOffset';
-import { MATCHMAKING_TIMEOUT_MS } from '../lib/gameConfig';
+import {
+  MATCHMAKING_ANY_RATING_AFTER_MS,
+  MATCHMAKING_TIMEOUT_MS,
+} from '../lib/gameConfig';
 import {
   enterMatchmakingQueue,
-  getMatchmakingRatingRange,
+  getEffectiveMatchmakingRatingRange,
   leaveMatchmakingQueue,
   subscribeOwnMatchmakingEntry,
   tryPairInMatchmaking,
@@ -99,11 +102,11 @@ export const MatchmakingPage: React.FC = () => {
         return;
       }
 
-      const range = getMatchmakingRatingRange(elapsed);
+      const effectiveRange = getEffectiveMatchmakingRatingRange(elapsed);
       try {
         const roomId = await tryPairInMatchmaking(
           identity,
-          range,
+          effectiveRange,
           questionsRef.current,
           getServerNow(),
         );
@@ -145,7 +148,7 @@ export const MatchmakingPage: React.FC = () => {
         void runSearchStep();
         pollTimer = window.setInterval(() => {
           void runSearchStep();
-        }, 1500);
+        }, 1200);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -177,12 +180,17 @@ export const MatchmakingPage: React.FC = () => {
 
   if (!user || !profile) return null;
 
-  const currentRange = getMatchmakingRatingRange(elapsedMs);
+  const effectiveRange = getEffectiveMatchmakingRatingRange(elapsedMs);
+  const isAnyRating = !Number.isFinite(effectiveRange);
   const elapsedSec = Math.min(
     Math.floor(MATCHMAKING_TIMEOUT_MS / 1000),
     Math.floor(elapsedMs / 1000),
   );
   const maxWaitSec = Math.floor(MATCHMAKING_TIMEOUT_MS / 1000);
+  const remainingToAnySec = Math.max(
+    0,
+    Math.ceil((MATCHMAKING_ANY_RATING_AFTER_MS - elapsedMs) / 1000),
+  );
 
   const header = (
     <header className="sticky top-0 z-10 flex items-center justify-between bg-brand-600 px-4 py-3 text-white shadow-sm">
@@ -195,24 +203,50 @@ export const MatchmakingPage: React.FC = () => {
     <AppFrame header={header} bodyClassName="justify-center gap-5 p-5 text-center">
       {status === 'searching' && (
         <section className="rounded-2xl bg-white px-5 py-8 shadow-card">
-          {/* レーダー／パルス待機アニメーション */}
           <div className="relative mx-auto flex h-36 w-36 items-center justify-center">
-            <span className="absolute h-36 w-36 animate-ping rounded-full bg-brand-200/60" />
-            <span className="absolute h-24 w-24 animate-pulse rounded-full bg-brand-100" />
+            <span
+              className={`absolute h-36 w-36 animate-ping rounded-full ${
+                isAnyRating ? 'bg-emerald-200/60' : 'bg-brand-200/60'
+              }`}
+            />
+            <span
+              className={`absolute h-24 w-24 animate-pulse rounded-full ${
+                isAnyRating ? 'bg-emerald-100' : 'bg-brand-100'
+              }`}
+            />
             <div className="relative z-10 rounded-full ring-4 ring-white shadow-md">
               <PresetAvatar iconId={profile.iconId} size={68} />
             </div>
           </div>
 
           <h2 className="mt-5 text-lg font-black text-slate-800">対戦相手を探しています...</h2>
-          <p className="mt-1 text-xs font-bold text-slate-500 tabular-nums">
-            レート {profile.rating}（検索範囲 ±{currentRange}）
-          </p>
-          <p className="mt-2 text-2xl font-black text-brand-600 tabular-nums">
+
+          {isAnyRating ? (
+            <div className="mt-2.5 flex flex-col items-center gap-1">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-black text-emerald-700 ring-1 ring-emerald-200">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+                全レート帯から検索中（レート無視）
+              </span>
+              <p className="text-[11px] font-medium text-slate-400">
+                待機中のプレイヤーが見つかれば即マッチします
+              </p>
+            </div>
+          ) : (
+            <div className="mt-1.5">
+              <p className="text-xs font-bold text-slate-600 tabular-nums">
+                レート {profile.rating}（近いレート優先：±{effectiveRange}）
+              </p>
+              <p className="mt-1 text-[11px] font-medium text-slate-400 tabular-nums">
+                あと {remainingToAnySec} 秒でレート制限を解除して全帯域検索へ
+              </p>
+            </div>
+          )}
+
+          <p className="mt-3 text-2xl font-black text-brand-600 tabular-nums">
             {elapsedSec}s <span className="text-xs font-bold text-slate-400">/ {maxWaitSec}s</span>
           </p>
 
-          <p className="mt-3 text-[11px] text-slate-400">
+          <p className="mt-2 text-[11px] text-slate-400">
             5点先取・最大10問・Eloレート戦
           </p>
 
@@ -241,7 +275,7 @@ export const MatchmakingPage: React.FC = () => {
           </div>
           <h2 className="mt-4 text-lg font-black text-slate-800">相手が見つかりませんでした</h2>
           <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
-            時間をおいて再検索するか、待ち時間ゼロのPvEモードで練習できます。
+            全レート帯で検索しましたが待機中の相手がいませんでした。再検索するか、PvEで練習できます。
           </p>
 
           <div className="mt-6 flex flex-col gap-2.5">
