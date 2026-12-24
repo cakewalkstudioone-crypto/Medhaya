@@ -19,6 +19,8 @@ import {
   CORRECT_SCORE,
   CPU_SPEED_LIST,
   CPU_SPEED_PROFILES,
+  MAX_CUSTOM_QUESTIONS,
+  MIN_CUSTOM_QUESTIONS,
   PENALTY_SCORE,
   PVE_DEFAULT_QUESTIONS,
   PVE_QUESTION_COUNTS,
@@ -39,8 +41,30 @@ import type { BuzzLogEntry, CpuSpeedId, Question, RoundLog } from '../types/quiz
 
 type PveStage = 'setup' | 'playing' | 'finished';
 type RoundPhase = 'reading' | 'my_answering' | 'cpu_answering' | 'answer_shown';
+type QuestionCountMode = 'preset' | 'custom';
 
 const CPU_ICON_ID = 'brain';
+
+const CPU_LEVEL_STYLE: Record<
+  CpuSpeedId,
+  { active: string; badge: string; tag: string }
+> = {
+  slow: {
+    active: 'border-emerald-500 bg-emerald-50 text-emerald-950 shadow-sm',
+    badge: 'bg-emerald-100 text-emerald-700',
+    tag: '入門',
+  },
+  normal: {
+    active: 'border-amber-500 bg-amber-50 text-amber-950 shadow-sm',
+    badge: 'bg-amber-100 text-amber-800',
+    tag: '標準',
+  },
+  fast: {
+    active: 'border-rose-500 bg-rose-50 text-rose-950 shadow-sm',
+    badge: 'bg-rose-100 text-rose-700',
+    tag: '最強',
+  },
+};
 
 export const PveGamePage: React.FC = () => {
   const { user, profile } = useAuth();
@@ -50,11 +74,14 @@ export const PveGamePage: React.FC = () => {
   // セットアップ設定
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [cpuSpeed, setCpuSpeed] = useState<CpuSpeedId>('normal');
-  const [totalQuestions, setTotalQuestions] = useState<number>(PVE_DEFAULT_QUESTIONS);
+  const [questionCountMode, setQuestionCountMode] = useState<QuestionCountMode>('preset');
+  const [presetQuestions, setPresetQuestions] = useState<number>(PVE_DEFAULT_QUESTIONS);
+  const [customCountInput, setCustomCountInput] = useState<string>('15');
 
   // 試合全体ステート
   const [stage, setStage] = useState<PveStage>('setup');
   const [matchQuestions, setMatchQuestions] = useState<Question[]>([]);
+  const [activeTotalQuestions, setActiveTotalQuestions] = useState<number>(PVE_DEFAULT_QUESTIONS);
   const [questionIndex, setQuestionIndex] = useState<number>(0);
   const [isSuddenDeath, setIsSuddenDeath] = useState<boolean>(false);
   const [myScore, setMyScore] = useState<number>(0);
@@ -90,7 +117,7 @@ export const PveGamePage: React.FC = () => {
   const cpuScoreRef = useRef<number>(0);
   const matchQuestionsRef = useRef<Question[]>([]);
   const questionIndexRef = useRef<number>(0);
-  const totalQuestionsRef = useRef<number>(totalQuestions);
+  const activeTotalQuestionsRef = useRef<number>(activeTotalQuestions);
   const isSuddenDeathRef = useRef<boolean>(false);
 
   const cpuStepTimerRef = useRef<number | null>(null);
@@ -106,8 +133,21 @@ export const PveGamePage: React.FC = () => {
   cpuScoreRef.current = cpuScore;
   matchQuestionsRef.current = matchQuestions;
   questionIndexRef.current = questionIndex;
-  totalQuestionsRef.current = totalQuestions;
+  activeTotalQuestionsRef.current = activeTotalQuestions;
   isSuddenDeathRef.current = isSuddenDeath;
+
+  const parsedCustomCount = useMemo(() => {
+    const trimmed = customCountInput.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const value = Number(trimmed);
+    if (!Number.isInteger(value) || value < MIN_CUSTOM_QUESTIONS || value > MAX_CUSTOM_QUESTIONS) {
+      return null;
+    }
+    return value;
+  }, [customCountInput]);
+
+  const requestedQuestions: number | null =
+    questionCountMode === 'preset' ? presetQuestions : parsedCustomCount;
 
   const currentQuestion: Question | null = matchQuestions[questionIndex] ?? null;
 
@@ -207,17 +247,15 @@ export const PveGamePage: React.FC = () => {
 
     const qList = matchQuestionsRef.current;
     const currentIdx = questionIndexRef.current;
-    const targetTotal = totalQuestionsRef.current;
+    const targetTotal = activeTotalQuestionsRef.current;
     const nextIdx = currentIdx + 1;
 
-    // 規定問題数を終えた後の判定
     if (isSuddenDeathRef.current) {
       setStage('finished');
       return;
     }
 
     if (nextIdx >= targetTotal || nextIdx >= qList.length) {
-      // 同点かつ予備問題が残っていればサドンデス1問へ
       if (myScoreRef.current === cpuScoreRef.current && nextIdx < qList.length) {
         startRound(qList, nextIdx, true, cpuSpeed);
         return;
@@ -314,7 +352,6 @@ export const PveGamePage: React.FC = () => {
           stepIdx += 1;
 
           if (stepIdx >= plan.steps.length) {
-            // CPU正解確定
             soundManager.play('correct');
             setCpuScore((prev) => prev + CORRECT_SCORE);
             currentRoundBuzzesRef.current.push({
@@ -322,9 +359,11 @@ export const PveGamePage: React.FC = () => {
               charIndex: buzzedAtChar,
               result: 'correct',
             });
-            // 自分が未誤答のままCPUに押し負けて正解された場合は「押し負け」を自動記録
             persistMistakeSafe(question, 'outbuzzed', '押し負け');
-            showTransientOverlay({ type: 'correct', label: 'CPU 正解！' }, 750);
+            showTransientOverlay(
+              { type: 'correct', label: `${CPU_SPEED_PROFILES[cpuSpeed].label}CPU 正解！` },
+              750,
+            );
             finishRound(
               question,
               CPU_PLAYER_ID,
@@ -337,7 +376,6 @@ export const PveGamePage: React.FC = () => {
           soundManager.play('tap');
           cpuStepTimerRef.current = window.setTimeout(runNextCpuStep, plan.tapIntervalMs);
         } else {
-          // CPUがひっかけ誤答・お手つき
           const wrongAnswer = `${builtPrefix}${step.tappedChar}`;
           soundManager.play('wrong');
           setCpuScore((prev) => prev + PENALTY_SCORE);
@@ -354,7 +392,6 @@ export const PveGamePage: React.FC = () => {
           if (myLockedRef.current) {
             finishRound(question, null, '両者お手つき（解答権なし）', false);
           } else {
-            // 人間に解答チャンスが戻る（止まった位置の続きから問題文を再開）
             cpuStepTimerRef.current = window.setTimeout(() => {
               resumeReadingAfterLock();
             }, 650);
@@ -374,7 +411,7 @@ export const PveGamePage: React.FC = () => {
     const totalChars = Array.from(currentQuestion.question).length;
     const plan = cpuPlanRef.current;
 
-    // すでに再開時点でCPU反応文字数を超えていた場合、自然な間を置いてCPUが押す
+    // すでに再開時点でCPU反応文字数を超えていた場合、レベルごとの間を置いてCPUが押す
     if (
       plan &&
       !cpuLockedRef.current &&
@@ -382,7 +419,7 @@ export const PveGamePage: React.FC = () => {
     ) {
       cpuResumeBuzzTimerRef.current = window.setTimeout(() => {
         triggerCpuBuzz(currentQuestion);
-      }, 380);
+      }, plan.resumeDelayMs);
     }
 
     let rafId = 0;
@@ -398,17 +435,6 @@ export const PveGamePage: React.FC = () => {
         setVisibleCharCount(nextCount);
       }
 
-      // CPUが目標文字位置に到達したら早押し
-      if (
-        plan &&
-        !cpuLockedRef.current &&
-        cpuResumeBuzzTimerRef.current === null &&
-        nextCount >= plan.buzzCharIndex
-      ) {
-        triggerCpuBuzz(currentQuestion);
-        return;
-      }
-
       if (nextCount >= totalChars) {
         if (fullTextReachedAtRef.current === null) {
           fullTextReachedAtRef.current = now;
@@ -417,12 +443,33 @@ export const PveGamePage: React.FC = () => {
         const leftSec = Math.max(0, (WAIT_AFTER_FULL_TEXT_MS - waitElapsed) / 1000);
         setThroughRemainingSec(leftSec);
 
+        // 全文表示後の追加思考時間（医学生など）を経過したらCPUが押す
+        if (
+          plan &&
+          !cpuLockedRef.current &&
+          cpuResumeBuzzTimerRef.current === null &&
+          nextCount >= plan.buzzCharIndex &&
+          waitElapsed >= plan.postFullTextDelayMs
+        ) {
+          triggerCpuBuzz(currentQuestion);
+          return;
+        }
+
         if (waitElapsed >= WAIT_AFTER_FULL_TEXT_MS) {
           soundManager.play('wrong');
           showTransientOverlay({ type: 'through', label: 'スルー' }, 700);
           finishRound(currentQuestion, null, 'スルー（解答なし）', false);
           return;
         }
+      } else if (
+        plan &&
+        !cpuLockedRef.current &&
+        cpuResumeBuzzTimerRef.current === null &&
+        nextCount >= plan.buzzCharIndex
+      ) {
+        // 問題文の途中で目標文字位置に到達したら早押し（研修医・教授）
+        triggerCpuBuzz(currentQuestion);
+        return;
       }
 
       rafId = window.requestAnimationFrame(tick);
@@ -494,7 +541,6 @@ export const PveGamePage: React.FC = () => {
       if (cpuLockedRef.current) {
         finishRound(currentQuestion, null, '両者お手つき（解答権なし）', false);
       } else {
-        // CPUがまだ未ロックなら問題文が止まった位置の続きから再開
         cpuStepTimerRef.current = window.setTimeout(() => {
           resumeReadingAfterLock();
         }, 650);
@@ -520,7 +566,6 @@ export const PveGamePage: React.FC = () => {
       if (evalRes.status === 'continue') {
         soundManager.play('tap');
         setTypedPrefix(evalRes.nextPrefix);
-        // 1文字正解するごとに5秒タイマーをリセット
         setCharDeadlineAt(Date.now() + CHAR_TIME_LIMIT_MS);
         return;
       }
@@ -567,22 +612,29 @@ export const PveGamePage: React.FC = () => {
 
   // 試合開始（セットアップまたは再戦から呼ばれる）
   const startMatch = useCallback(() => {
+    if (requestedQuestions === null) return;
     soundManager.unlock();
     const categoryFilter = selectedCategory === 'ALL' ? [] : [selectedCategory];
-    const picked = selectQuestionsForMatch(questions, categoryFilter, totalQuestions, 1);
+    const picked = selectQuestionsForMatch(questions, categoryFilter, requestedQuestions, 1);
     if (picked.length === 0) return;
 
-    const effectiveTotal = Math.min(totalQuestions, picked.length);
+    const effectiveTotal = Math.min(requestedQuestions, picked.length);
     setMatchQuestions(picked);
     matchQuestionsRef.current = picked;
-    setTotalQuestions(effectiveTotal);
-    totalQuestionsRef.current = effectiveTotal;
+    setActiveTotalQuestions(effectiveTotal);
+    activeTotalQuestionsRef.current = effectiveTotal;
     setMyScore(0);
     setCpuScore(0);
     setRoundLogs([]);
     setStage('playing');
     startRound(picked, 0, false, cpuSpeed);
-  }, [cpuSpeed, questions, selectedCategory, startRound, totalQuestions]);
+  }, [cpuSpeed, questions, requestedQuestions, selectedCategory, startRound]);
+
+  const adjustCustomCount = (delta: number) => {
+    const base = parsedCustomCount ?? PVE_DEFAULT_QUESTIONS;
+    const next = Math.min(MAX_CUSTOM_QUESTIONS, Math.max(MIN_CUSTOM_QUESTIONS, base + delta));
+    setCustomCountInput(String(next));
+  };
 
   const questionsMap = useMemo(() => {
     const map = new Map<string, Question>();
@@ -655,22 +707,33 @@ export const PveGamePage: React.FC = () => {
         </section>
 
         <section className="rounded-2xl bg-white p-4 shadow-card">
-          <p className="text-xs font-bold text-slate-500">CPUの速さ</p>
+          <p className="text-xs font-bold text-slate-500">CPUレベル</p>
           <div className="mt-2 grid grid-cols-3 gap-2">
             {CPU_SPEED_LIST.map((item) => {
               const active = cpuSpeed === item.id;
+              const style = CPU_LEVEL_STYLE[item.id];
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setCpuSpeed(item.id)}
-                  className={`quiz-tap rounded-xl border-2 py-3 text-sm font-black transition ${
+                  className={`quiz-tap flex flex-col items-center justify-center rounded-xl border-2 px-1.5 py-3 text-center transition ${
                     active
-                      ? 'border-amber-400 bg-amber-50 text-amber-950'
+                      ? style.active
                       : 'border-slate-200 bg-slate-50 text-slate-600'
                   }`}
                 >
-                  {item.label}
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[9px] font-black ${
+                      active ? style.badge : 'bg-slate-200 text-slate-500'
+                    }`}
+                  >
+                    {style.tag}
+                  </span>
+                  <span className="mt-1.5 text-sm font-black leading-tight">{item.label}</span>
+                  <span className="mt-1 text-[10px] font-bold leading-tight opacity-75">
+                    {item.subtitle}
+                  </span>
                 </button>
               );
             })}
@@ -681,12 +744,15 @@ export const PveGamePage: React.FC = () => {
           <p className="text-xs font-bold text-slate-500">出題数</p>
           <div className="mt-2 grid grid-cols-3 gap-2">
             {PVE_QUESTION_COUNTS.map((cnt) => {
-              const active = totalQuestions === cnt;
+              const active = questionCountMode === 'preset' && presetQuestions === cnt;
               return (
                 <button
                   key={cnt}
                   type="button"
-                  onClick={() => setTotalQuestions(cnt)}
+                  onClick={() => {
+                    setQuestionCountMode('preset');
+                    setPresetQuestions(cnt);
+                  }}
                   className={`quiz-tap rounded-xl border-2 py-2.5 text-sm font-black tabular-nums transition ${
                     active
                       ? 'border-brand-500 bg-brand-50 text-brand-700'
@@ -697,17 +763,95 @@ export const PveGamePage: React.FC = () => {
                 </button>
               );
             })}
+
+            <button
+              type="button"
+              onClick={() => setQuestionCountMode('custom')}
+              className={`quiz-tap rounded-xl border-2 py-2.5 text-sm font-black transition ${
+                questionCountMode === 'custom'
+                  ? 'border-brand-500 bg-brand-50 text-brand-700'
+                  : 'border-slate-200 bg-slate-50 text-slate-600'
+              }`}
+            >
+              任意
+            </button>
           </div>
-          {filteredCount > 0 && filteredCount < totalQuestions && (
-            <p className="mt-2 text-[11px] font-medium text-amber-700">
-              ※ 選択ジャンルの収録数は {filteredCount} 問のため、最大 {filteredCount} 問での出題になります。
-            </p>
+
+          {questionCountMode === 'custom' && (
+            <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="pve-custom-count"
+                  className="text-xs font-bold text-slate-600"
+                >
+                  問題数（{MIN_CUSTOM_QUESTIONS}〜{MAX_CUSTOM_QUESTIONS}）
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-label="問題数を1減らす"
+                    onClick={() => adjustCustomCount(-1)}
+                    className="quiz-tap flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-base font-black text-slate-700 active:bg-slate-100"
+                  >
+                    −
+                  </button>
+                  <input
+                    id="pve-custom-count"
+                    type="number"
+                    inputMode="numeric"
+                    min={MIN_CUSTOM_QUESTIONS}
+                    max={MAX_CUSTOM_QUESTIONS}
+                    value={customCountInput}
+                    onChange={(e) => setCustomCountInput(e.target.value)}
+                    className="w-16 rounded-lg border border-slate-300 bg-white py-1.5 text-center text-sm font-black text-slate-800 tabular-nums focus:border-brand-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    aria-label="問題数を1増やす"
+                    onClick={() => adjustCustomCount(1)}
+                    className="quiz-tap flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-base font-black text-slate-700 active:bg-slate-100"
+                  >
+                    ＋
+                  </button>
+                </div>
+              </div>
+
+              {filteredCount > 0 && (
+                <div className="mt-2 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCustomCountInput(
+                        String(Math.min(MAX_CUSTOM_QUESTIONS, filteredCount)),
+                      )
+                    }
+                    className="quiz-tap rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-brand-700 ring-1 ring-brand-200 active:bg-brand-50"
+                  >
+                    このジャンル全問（{Math.min(MAX_CUSTOM_QUESTIONS, filteredCount)}問）をセット
+                  </button>
+                </div>
+              )}
+
+              {parsedCustomCount === null && (
+                <p className="mt-1.5 text-[11px] font-bold text-rose-600">
+                  {MIN_CUSTOM_QUESTIONS}〜{MAX_CUSTOM_QUESTIONS} の半角数字を入力してください。
+                </p>
+              )}
+            </div>
           )}
+
+          {requestedQuestions !== null &&
+            filteredCount > 0 &&
+            filteredCount < requestedQuestions && (
+              <p className="mt-2 text-[11px] font-medium text-amber-700">
+                ※ 選択ジャンルの収録数は {filteredCount} 問のため、最大 {filteredCount} 問での出題になります。
+              </p>
+            )}
         </section>
 
         <button
           type="button"
-          disabled={questionsLoading || filteredCount === 0}
+          disabled={questionsLoading || filteredCount === 0 || requestedQuestions === null}
           onClick={startMatch}
           className="quiz-tap mt-auto rounded-2xl bg-amber-400 py-4 text-lg font-black text-amber-950 shadow-buzzer transition active:translate-y-0.5 disabled:opacity-50"
         >
@@ -821,7 +965,7 @@ export const PveGamePage: React.FC = () => {
 
   const isLastRound =
     isSuddenDeath ||
-    (questionIndex + 1 >= totalQuestions &&
+    (questionIndex + 1 >= activeTotalQuestions &&
       (myScore !== cpuScore || questionIndex + 1 >= matchQuestions.length));
 
   const header = (
@@ -843,16 +987,14 @@ export const PveGamePage: React.FC = () => {
 
   return (
     <AppFrame header={header} bodyClassName="h-[calc(100dvh-48px)] justify-between overflow-hidden">
-      {/* 上部：プレイヤー枠 */}
       <PlayerBar players={displayPlayers} mode="1v1" />
 
-      {/* 中央：カード型問題文エリア */}
       <div className="flex min-h-0 flex-1 flex-col px-3 py-2.5">
         {currentQuestion && (
           <QuestionCard
             question={currentQuestion}
-            questionNumber={Math.min(questionIndex + 1, totalQuestions)}
-            totalQuestions={totalQuestions}
+            questionNumber={Math.min(questionIndex + 1, activeTotalQuestions)}
+            totalQuestions={activeTotalQuestions}
             isSuddenDeath={isSuddenDeath}
             visibleCharCount={visibleCharCount}
             isPausedByBuzz={roundPhase === 'my_answering' || roundPhase === 'cpu_answering'}
@@ -864,7 +1006,6 @@ export const PveGamePage: React.FC = () => {
         )}
       </div>
 
-      {/* 下部：早押しボタン ⇄ 文字パネル＋1文字ごと5秒タイマー */}
       <div className="px-3 pb-3.5">
         {currentQuestion && (
           <BuzzerAndPanel
