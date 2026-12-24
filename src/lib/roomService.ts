@@ -31,6 +31,21 @@ import { calculateAverageCorrectBuzzChar, selectQuestionsForMatch } from './pveE
 const ROOM_ID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const ROOM_ID_LENGTH = 6;
 
+/** 3人以上のフレンド対戦で、誰かが最初に押してから締め切るまでの時間（ミリ秒） */
+export const MULTI_SIMULTANEOUS_WINDOW_MS = 10000;
+
+export type MultiBuzzStatus = 'answering' | 'correct' | 'wrong' | 'timeout';
+
+export interface MultiBuzzEntry {
+  uid: string;
+  buzzedAt: number;
+  charIndex: number;
+  typedPrefix: string;
+  charDeadlineAt: number;
+  status: MultiBuzzStatus;
+  wrongAnswer?: string;
+}
+
 export interface RoomData {
   roomId: string;
   mode: RoomMode;
@@ -49,6 +64,10 @@ export interface RoomData {
   rematchRoomId: string | null;
   players: Record<string, RoomPlayerState>;
   currentBuzz: CurrentBuzzState | null;
+  /** 3人以上のフレンド対戦における同時解答締切タイムスタンプ（サーバー時刻ms） */
+  multiBuzzEndAt: number | null;
+  /** 3人以上のフレンド対戦における各自の解答状態（締切まで他人の内容はUI非公開） */
+  multiBuzzes: Record<string, MultiBuzzEntry>;
   roundLogs: Record<number, RoundLog>;
   ratingApplied: Record<string, boolean>;
   rematchVotes: Record<string, boolean>;
@@ -59,6 +78,11 @@ export interface RoomPlayerIdentity {
   nickname: string;
   iconId: string;
   rating: number;
+}
+
+/** 3人以上のフレンド対戦かどうか（2人以下は従来の先着1人独占） */
+export function isSimultaneousRoom(room: Pick<RoomData, 'mode' | 'players'>): boolean {
+  return room.mode === 'multi' && Object.keys(room.players).length >= 3;
 }
 
 export function generateRoomId(rng: () => number = Math.random): string {
@@ -128,6 +152,38 @@ export function normalizeBuzzHistory(raw: unknown): BuzzLogEntry[] {
     result.push(entry);
   }
   return result;
+}
+
+function parseMultiBuzzes(raw: unknown): Record<string, MultiBuzzEntry> {
+  const multiBuzzes: Record<string, MultiBuzzEntry> = {};
+  if (!raw || typeof raw !== 'object') return multiBuzzes;
+
+  for (const [uid, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!val || typeof val !== 'object') continue;
+    const b = val as Record<string, unknown>;
+    const status: MultiBuzzStatus =
+      b.status === 'answering' ||
+      b.status === 'correct' ||
+      b.status === 'wrong' ||
+      b.status === 'timeout'
+        ? b.status
+        : 'answering';
+
+    const entry: MultiBuzzEntry = {
+      uid: typeof b.uid === 'string' ? b.uid : uid,
+      buzzedAt: typeof b.buzzedAt === 'number' ? b.buzzedAt : 0,
+      charIndex: typeof b.charIndex === 'number' ? b.charIndex : 1,
+      typedPrefix: typeof b.typedPrefix === 'string' ? b.typedPrefix : '',
+      charDeadlineAt: typeof b.charDeadlineAt === 'number' ? b.charDeadlineAt : 0,
+      status,
+    };
+    if (typeof b.wrongAnswer === 'string') {
+      entry.wrongAnswer = b.wrongAnswer;
+    }
+    multiBuzzes[uid] = entry;
+  }
+
+  return multiBuzzes;
 }
 
 export function parseRoomSnapshot(roomId: string, raw: unknown): RoomData | null {
@@ -243,6 +299,8 @@ export function parseRoomSnapshot(roomId: string, raw: unknown): RoomData | null
     rematchRoomId: typeof obj.rematchRoomId === 'string' ? obj.rematchRoomId : null,
     players,
     currentBuzz,
+    multiBuzzEndAt: typeof obj.multiBuzzEndAt === 'number' ? obj.multiBuzzEndAt : null,
+    multiBuzzes: parseMultiBuzzes(obj.multiBuzzes),
     roundLogs,
     ratingApplied,
     rematchVotes,
@@ -250,8 +308,8 @@ export function parseRoomSnapshot(roomId: string, raw: unknown): RoomData | null
 }
 
 /**
- * コーディネーター（進行確定役）UIDを選出する。
- * ホストがオンラインならホスト、オフラインならオンライン中UIDの辞書順先頭を返す。
+- コーディネーター（進行確定役）UIDを選出する。
+- ホストがオンラインならホスト、オフラインならオンライン中UIDの辞書順先頭を返す。
  */
 export function getCoordinatorUid(room: RoomData): string | null {
   if (room.players[room.hostUid]?.online) {
@@ -288,7 +346,7 @@ function buildInitialPlayerState(
 }
 
 /**
- * 1v1対戦ルームを新規作成し、即座に playing 状態で開始する
+- 1v1対戦ルームを新規作成し、即座に playing 状態で開始する
  */
 export async function create1v1Room(
   roomId: string,
@@ -324,7 +382,7 @@ export async function create1v1Room(
 }
 
 /**
- * 複数人ルームを作成して待機状態（waiting）で開く
+- 複数人ルームを作成して待機状態（waiting）で開く
  */
 export async function createMultiRoom(
   host: RoomPlayerIdentity,
@@ -428,6 +486,8 @@ export async function startMultiRoomGame(
     questionEndAt: null,
     roundOutcomeText: null,
     currentBuzz: null,
+    multiBuzzEndAt: null,
+    multiBuzzes: null,
     roundLogs: null,
     rematchRoomId: null,
     finishReason: null,
@@ -447,9 +507,13 @@ export async function startMultiRoomGame(
   await update(ref(rtdb, `rooms/${room.roomId}`), updates);
 }
 
+// =========================================================
+// 1v1・2人対戦用：先着1人独占ロジック
+// =========================================================
+
 /**
- * 早押し先着判定（RTDB runTransaction）。
- * currentBuzz が null の場合のみ自分の解答権を書き込む。
+- 早押し先着判定（RTDB runTransaction）。
+- currentBuzz が null の場合のみ自分の解答権を書き込む。
  */
 export async function claimBuzzTransaction(
   roomId: string,
@@ -481,7 +545,7 @@ export async function claimBuzzTransaction(
 }
 
 /**
- * 1文字正解時に typedPrefix と charDeadlineAt を更新（5秒リセット）する
+- 1文字正解時に typedPrefix と charDeadlineAt を更新（5秒リセット）する
  */
 export async function updateBuzzProgress(
   roomId: string,
@@ -537,7 +601,7 @@ async function appendRoundBuzzLog(
 }
 
 /**
- * 正解確定処理：+1pt加算・ラウンドログ記録・question_end遷移
+- 正解確定処理：+1pt加算・ラウンドログ記録・question_end遷移
  */
 export async function submitCorrectAnswer(
   room: RoomData,
@@ -569,7 +633,7 @@ export async function submitCorrectAnswer(
 }
 
 /**
- * 誤答／時間切れ処理：-1pt・ロック・ログ記録・残りプレイヤーがいれば問題文再開
+- 誤答／時間切れ処理：-1pt・ロック・ログ記録・残りプレイヤーがいれば問題文再開
  */
 export async function submitBuzzFailure(
   room: RoomData,
@@ -619,8 +683,234 @@ export async function submitBuzzFailure(
   });
 }
 
+// =========================================================
+// 3人以上のフレンド対戦用：同時解答（締切まで非公開）ロジック
+// =========================================================
+
 /**
- * 全文表示後に誰も押さなかった場合のスルー終了処理
+- 最初の早押しが発生したときの同時解答締切時刻をセットする（未設定時のみ書き込み）
+ */
+export async function ensureMultiBuzzEndAt(
+  roomId: string,
+  serverNowMs: number,
+  minEndAtMs?: number,
+): Promise<void> {
+  const rtdb = requireRtdb();
+  const endAtRef = ref(rtdb, `rooms/${roomId}/multiBuzzEndAt`);
+  const targetEndAt = Math.max(
+    serverNowMs + MULTI_SIMULTANEOUS_WINDOW_MS,
+    minEndAtMs ?? 0,
+  );
+
+  await runTransaction(
+    endAtRef,
+    (current: unknown) => {
+      if (typeof current === 'number' && current > 0) {
+        return undefined;
+      }
+      return targetEndAt;
+    },
+    { applyLocally: false },
+  );
+}
+
+/**
+- 同時解答モードで自分の早押し枠を確保する（他の人が押していても参加可能）
+ */
+export async function claimMultiBuzz(
+  roomId: string,
+  uid: string,
+  charIndex: number,
+  serverNowMs: number,
+  minEndAtMs?: number,
+): Promise<boolean> {
+  const rtdb = requireRtdb();
+  const myBuzzRef = ref(rtdb, `rooms/${roomId}/multiBuzzes/${uid}`);
+
+  const result = await runTransaction(
+    myBuzzRef,
+    (current: unknown) => {
+      if (current !== null && current !== undefined) {
+        return undefined;
+      }
+      return {
+        uid,
+        buzzedAt: serverTimestamp(),
+        charIndex,
+        typedPrefix: '',
+        charDeadlineAt: serverNowMs + CHAR_TIME_LIMIT_MS,
+        status: 'answering',
+      };
+    },
+    { applyLocally: false },
+  );
+
+  if (result.committed) {
+    await ensureMultiBuzzEndAt(roomId, serverNowMs, minEndAtMs);
+  }
+
+  return result.committed;
+}
+
+/**
+- 同時解答モードで1文字正解時の進行更新（自分の枠のみ更新）
+ */
+export async function updateMultiBuzzProgress(
+  roomId: string,
+  uid: string,
+  nextPrefix: string,
+  serverNowMs: number,
+): Promise<void> {
+  const rtdb = requireRtdb();
+  const myBuzzRef = ref(rtdb, `rooms/${roomId}/multiBuzzes/${uid}`);
+
+  await runTransaction(
+    myBuzzRef,
+    (current: unknown) => {
+      if (!current || typeof current !== 'object') return undefined;
+      const obj = current as Record<string, unknown>;
+      if (obj.uid !== uid || obj.status !== 'answering') return undefined;
+      return {
+        uid,
+        buzzedAt: obj.buzzedAt ?? serverTimestamp(),
+        charIndex: typeof obj.charIndex === 'number' ? obj.charIndex : 1,
+        typedPrefix: nextPrefix,
+        charDeadlineAt: serverNowMs + CHAR_TIME_LIMIT_MS,
+        status: 'answering',
+      };
+    },
+    { applyLocally: false },
+  );
+}
+
+/**
+- 同時解答モードで自分の解答結果を保存する（得点反映・他者公開は締切後に行う）
+ */
+export async function finishMyMultiBuzz(
+  roomId: string,
+  uid: string,
+  status: 'correct' | 'wrong' | 'timeout',
+  typedPrefix: string,
+  wrongAnswer?: string,
+): Promise<void> {
+  const rtdb = requireRtdb();
+  const myBuzzRef = ref(rtdb, `rooms/${roomId}/multiBuzzes/${uid}`);
+
+  await runTransaction(
+    myBuzzRef,
+    (current: unknown) => {
+      if (!current || typeof current !== 'object') return undefined;
+      const obj = current as Record<string, unknown>;
+      if (obj.uid !== uid || obj.status !== 'answering') return undefined;
+
+      const next: Record<string, unknown> = {
+        uid,
+        buzzedAt: obj.buzzedAt ?? serverTimestamp(),
+        charIndex: typeof obj.charIndex === 'number' ? obj.charIndex : 1,
+        typedPrefix,
+        charDeadlineAt: typeof obj.charDeadlineAt === 'number' ? obj.charDeadlineAt : 0,
+        status,
+      };
+      if (status === 'wrong' && wrongAnswer) {
+        next.wrongAnswer = wrongAnswer;
+      }
+      return next;
+    },
+    { applyLocally: false },
+  );
+}
+
+/**
+- 同時解答モードの締切／全員回答完了時に、コーディネーターが一括集計して結果を開示する
+ */
+export async function finalizeMultiBuzzRound(
+  room: RoomData,
+  questionId: string,
+): Promise<void> {
+  const rtdb = requireRtdb();
+  const statusRef = ref(rtdb, `rooms/${room.roomId}/status`);
+  const claimed = await runTransaction(
+    statusRef,
+    (current: unknown) => {
+      if (current !== 'playing') return undefined;
+      return 'question_end';
+    },
+    { applyLocally: false },
+  );
+  if (!claimed.committed) return;
+
+  // 直前の入力を拾いこぼさないよう RTDB から最新の multiBuzzes を取得する
+  const buzzSnap = await get(ref(rtdb, `rooms/${room.roomId}/multiBuzzes`));
+  const latestMap = parseMultiBuzzes(buzzSnap.val());
+
+  const entries = Object.values(latestMap)
+    .filter((entry) => Boolean(room.players[entry.uid]))
+    .sort((a, b) => {
+      if (a.charIndex !== b.charIndex) return a.charIndex - b.charIndex;
+      return a.buzzedAt - b.buzzedAt;
+    });
+
+  const buzzHistory: BuzzLogEntry[] = [];
+  const correctLabels: string[] = [];
+  const wrongLabels: string[] = [];
+  let winnerUid: string | null = null;
+
+  const updates: Record<string, unknown> = {
+    currentBuzz: null,
+    multiBuzzes: null,
+    multiBuzzEndAt: null,
+    questionEndAt: serverTimestamp(),
+  };
+
+  for (const entry of entries) {
+    const nickname = room.players[entry.uid]?.nickname ?? 'プレイヤー';
+    const resolvedStatus: 'correct' | 'wrong' | 'timeout' =
+      entry.status === 'answering' ? 'timeout' : entry.status;
+
+    const logItem: BuzzLogEntry = {
+      uid: entry.uid,
+      charIndex: entry.charIndex,
+      result: resolvedStatus,
+    };
+    if (resolvedStatus === 'wrong' && entry.wrongAnswer) {
+      logItem.wrongAnswer = entry.wrongAnswer;
+    }
+    buzzHistory.push(logItem);
+
+    if (resolvedStatus === 'correct') {
+      if (!winnerUid) winnerUid = entry.uid;
+      correctLabels.push(`${nickname}(${entry.charIndex}文字)`);
+      updates[`players/${entry.uid}/score`] = increment(CORRECT_SCORE);
+    } else {
+      wrongLabels.push(
+        `${nickname}(${resolvedStatus === 'timeout' ? '時間切れ' : '誤答'})`,
+      );
+      updates[`players/${entry.uid}/score`] = increment(PENALTY_SCORE);
+      updates[`players/${entry.uid}/lockedOutInCurrentQ`] = true;
+    }
+  }
+
+  let outcomeText = 'スルー（解答なし）';
+  if (correctLabels.length > 0 && wrongLabels.length > 0) {
+    outcomeText = `正解：${correctLabels.join('・')} ／ 不正解：${wrongLabels.join('・')}`;
+  } else if (correctLabels.length > 0) {
+    outcomeText = `正解：${correctLabels.join('・')}`;
+  } else if (wrongLabels.length > 0) {
+    outcomeText = `正解者なし（${wrongLabels.join('・')}）`;
+  }
+
+  updates[`roundLogs/${room.currentIndex}`] = {
+    questionId,
+    buzzHistory,
+    winnerUid,
+  };
+  updates.roundOutcomeText = outcomeText;
+
+  await update(ref(rtdb, `rooms/${room.roomId}`), updates);
+}
+
+/**
+- 全文表示後に誰も押さなかった場合のスルー終了処理
  */
 export async function finishRoundAsThrough(
   room: RoomData,
@@ -656,6 +946,8 @@ export async function finishRoundAsThrough(
 
   await update(ref(rtdb, `rooms/${room.roomId}`), {
     currentBuzz: null,
+    multiBuzzes: null,
+    multiBuzzEndAt: null,
     questionEndAt: serverTimestamp(),
     roundOutcomeText: 'スルー（解答なし）',
   });
@@ -683,7 +975,7 @@ export function determineRoomWinners(room: RoomData): {
 }
 
 /**
- * 1v1の最終勝敗（サドンデス後も同点の場合は平均押下文字数で決定）
+- 1v1の最終勝敗（サドンデス後も同点の場合は平均押下文字数で決定）
  */
 export function resolve1v1OutcomeForUser(
   room: RoomData,
@@ -709,7 +1001,7 @@ export function resolve1v1OutcomeForUser(
 }
 
 /**
- * question_end から次の問題、サドンデス、または試合終了へ遷移させる
+- question_end から次の問題、サドンデス、または試合終了へ遷移させる
  */
 export async function advanceToNextRoundOrFinish(room: RoomData): Promise<void> {
   const rtdb = requireRtdb();
@@ -759,6 +1051,8 @@ export async function advanceToNextRoundOrFinish(room: RoomData): Promise<void> 
       status: 'finished',
       finishReason: 'normal',
       currentBuzz: null,
+      multiBuzzes: null,
+      multiBuzzEndAt: null,
       questionEndAt: null,
     });
     return;
@@ -772,6 +1066,8 @@ export async function advanceToNextRoundOrFinish(room: RoomData): Promise<void> 
     questionEndAt: null,
     roundOutcomeText: null,
     currentBuzz: null,
+    multiBuzzes: null,
+    multiBuzzEndAt: null,
   };
   for (const uid of Object.keys(room.players)) {
     updates[`players/${uid}/lockedOutInCurrentQ`] = false;
@@ -780,7 +1076,7 @@ export async function advanceToNextRoundOrFinish(room: RoomData): Promise<void> 
 }
 
 /**
- * 1v1で相手の切断が10秒継続した際の不戦勝確定
+- 1v1で相手の切断が10秒継続した際の不戦勝確定
  */
 export async function claimDisconnectForfeit(
   roomId: string,
@@ -802,12 +1098,14 @@ export async function claimDisconnectForfeit(
     finishReason: 'forfeit',
     forfeitWinnerUid: winnerUid,
     currentBuzz: null,
+    multiBuzzes: null,
+    multiBuzzEndAt: null,
   });
   return true;
 }
 
 /**
- * 再戦投票を記録し、必要人数が揃ったら新しいルームを作成して rematchRoomId を共有する
+- 再戦投票を記録し、必要人数が揃ったら新しいルームを作成して rematchRoomId を共有する
  */
 export async function castRematchVote(
   room: RoomData,
