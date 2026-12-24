@@ -29,16 +29,22 @@ import {
   castRematchVote,
   claimBuzzTransaction,
   claimDisconnectForfeit,
+  claimMultiBuzz,
   determineRoomWinners,
+  ensureMultiBuzzEndAt,
+  finalizeMultiBuzzRound,
+  finishMyMultiBuzz,
   finishRoundAsThrough,
   getCoordinatorUid,
   getSortedRoundLogs,
+  isSimultaneousRoom,
   isValidRoomId,
   normalizeRoomIdInput,
   resolve1v1OutcomeForUser,
   submitBuzzFailure,
   submitCorrectAnswer,
   updateBuzzProgress,
+  updateMultiBuzzProgress,
 } from '../lib/roomService';
 import { soundManager } from '../lib/soundManager';
 import type { Question } from '../types/quiz';
@@ -55,6 +61,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
 
   const [visibleCharCount, setVisibleCharCount] = useState<number>(0);
   const [throughRemainingSec, setThroughRemainingSec] = useState<number | null>(null);
+  const [multiBuzzLeftSec, setMultiBuzzLeftSec] = useState<number | null>(null);
   const [overlay, setOverlay] = useState<QuestionFeedbackOverlay>(null);
   const [panelSeed, setPanelSeed] = useState<string>(`${roomId}-0`);
   const [opponentOfflineLeftSec, setOpponentOfflineLeftSec] = useState<number | null>(null);
@@ -75,8 +82,12 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
   const staleBuzzCleanupRef = useRef<string>('');
   const throughFiredRoundRef = useRef<number>(-1);
   const advanceFiredRoundRef = useRef<number>(-1);
+  const multiFinalizeFiredKeyRef = useRef<string>('');
+  const multiEndEnsureFiredKeyRef = useRef<string>('');
   const offlineSinceMapRef = useRef<Record<string, number>>({});
   const forfeitClaimedRef = useRef<boolean>(false);
+
+  const isSimultaneous = room ? isSimultaneousRoom(room) : false;
 
   const questionsMap = useMemo(() => {
     const map = new Map<string, Question>();
@@ -123,6 +134,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       visibleCharCountRef.current = 0;
       setVisibleCharCount(0);
       setThroughRemainingSec(null);
+      setMultiBuzzLeftSec(null);
       setOverlay(null);
       setPanelSeed(`${room.roomId}-${room.currentIndex}-${Date.now()}`);
       lastObservedBuzzLogCountRef.current = 0;
@@ -146,13 +158,14 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     }
   }, [navigate, room?.status, roomId]);
 
-  // 他プレイヤーの誤答・時間切れ・正解・スルーのSEと瞬間○×演出を同期再生
+  // 他プレイヤーの結果SE・瞬間○×演出と押し負け記録
+  // ※同時解答モード中は締切（question_end）が来るまで他人の結果を一切出さない
   useEffect(() => {
     if (!room || !user) return;
     const log = room.roundLogs[room.currentIndex];
     const buzzHistory = log?.buzzHistory ?? [];
 
-    if (buzzHistory.length > lastObservedBuzzLogCountRef.current) {
+    if (!isSimultaneous && buzzHistory.length > lastObservedBuzzLogCountRef.current) {
       const latest = buzzHistory[buzzHistory.length - 1];
       lastObservedBuzzLogCountRef.current = buzzHistory.length;
       if (latest && latest.uid !== user.uid) {
@@ -182,17 +195,30 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       lastObservedQuestionEndRef.current !== room.questionEndAt
     ) {
       lastObservedQuestionEndRef.current = room.questionEndAt;
-      if (!log?.winnerUid && buzzHistory.length === 0) {
+      const myLogEntry = buzzHistory.find((entry) => entry.uid === user.uid);
+
+      if (isSimultaneous) {
+        if (!log?.winnerUid && buzzHistory.length === 0) {
+          soundManager.play('wrong');
+          showTransientOverlay({ type: 'through', label: 'スルー' }, 750);
+        } else if (log?.winnerUid) {
+          if (!myLogEntry) soundManager.play('correct');
+          const winners = buzzHistory.filter((entry) => entry.result === 'correct');
+          showTransientOverlay(
+            { type: 'correct', label: `正解 ${winners.length}人！` },
+            900,
+          );
+        } else {
+          if (!myLogEntry) soundManager.play('wrong');
+          showTransientOverlay({ type: 'through', label: '正解者なし' }, 850);
+        }
+      } else if (!log?.winnerUid && buzzHistory.length === 0) {
         soundManager.play('wrong');
         showTransientOverlay({ type: 'through', label: 'スルー' }, 750);
       }
 
-      // 押し負けの自動記録（自分がまだ誤答・時間切れしておらず、他プレイヤーが正解したときのみ）
-      if (
-        log?.winnerUid &&
-        log.winnerUid !== user.uid &&
-        currentQuestion
-      ) {
+      // 押し負けの自動記録（自分がまだこの問題で解答していない＆他プレイヤーが正解したときのみ）
+      if (log?.winnerUid && log.winnerUid !== user.uid && !myLogEntry && currentQuestion) {
         const roundKey = `${room.currentIndex}:${currentQuestion.id}`;
         if (!mistakeRecordedRoundsRef.current.has(roundKey)) {
           mistakeRecordedRoundsRef.current.add(roundKey);
@@ -207,7 +233,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
         }
       }
     }
-  }, [currentQuestion, room, showTransientOverlay, user]);
+  }, [currentQuestion, isSimultaneous, room, showTransientOverlay, user]);
 
   // 問題文進行のサーバー時刻同期ループ（.info/serverTimeOffset + questionStartedAt）
   useEffect(() => {
@@ -222,8 +248,8 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       return;
     }
 
-    // 早押し中は全員同じ文字位置でピタッと停止
-    if (room.currentBuzz !== null) {
+    // 1v1・2人対戦：早押し中は全員同じ文字位置でピタッと停止
+    if (!isSimultaneous && room.currentBuzz !== null) {
       const stoppedAt = Math.min(totalChars, Math.max(1, room.currentBuzz.charIndex));
       visibleCharCountRef.current = stoppedAt;
       setVisibleCharCount(stoppedAt);
@@ -234,6 +260,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     if (room.status !== 'playing' || room.questionStartedAt <= 0) return;
 
     const fullTextMs = totalChars * QUESTION_CHAR_INTERVAL_MS;
+    const hasMultiBuzzes = isSimultaneous && Object.keys(room.multiBuzzes).length > 0;
     let rafId = 0;
 
     const tick = () => {
@@ -248,25 +275,30 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       }
 
       if (elapsedMs >= fullTextMs) {
-        const waitLeftSec = Math.max(
-          0,
-          (fullTextMs + WAIT_AFTER_FULL_TEXT_MS - elapsedMs) / 1000,
-        );
-        setThroughRemainingSec(waitLeftSec);
+        if (hasMultiBuzzes) {
+          // 同時解答モードで誰かがすでに押しているときはスルーではなく multiBuzzEndAt の締切を使う
+          setThroughRemainingSec(null);
+        } else {
+          const waitLeftSec = Math.max(
+            0,
+            (fullTextMs + WAIT_AFTER_FULL_TEXT_MS - elapsedMs) / 1000,
+          );
+          setThroughRemainingSec(waitLeftSec);
 
-        // スルー終了はコーディネーターが1回だけ確定
-        if (
-          elapsedMs >= fullTextMs + WAIT_AFTER_FULL_TEXT_MS &&
-          user &&
-          getCoordinatorUid(room) === user.uid &&
-          throughFiredRoundRef.current !== room.currentIndex
-        ) {
-          throughFiredRoundRef.current = room.currentIndex;
-          void finishRoundAsThrough(room, currentQuestion.id).catch((err) => {
-            throughFiredRoundRef.current = -1;
-            console.warn('[MedHaya] スルー終了処理エラー:', err);
-          });
-          return;
+          // スルー終了はコーディネーターが1回だけ確定
+          if (
+            elapsedMs >= fullTextMs + WAIT_AFTER_FULL_TEXT_MS &&
+            user &&
+            getCoordinatorUid(room) === user.uid &&
+            throughFiredRoundRef.current !== room.currentIndex
+          ) {
+            throughFiredRoundRef.current = room.currentIndex;
+            void finishRoundAsThrough(room, currentQuestion.id).catch((err) => {
+              throughFiredRoundRef.current = -1;
+              console.warn('[MedHaya] スルー終了処理エラー:', err);
+            });
+            return;
+          }
         }
       } else {
         setThroughRemainingSec(null);
@@ -279,11 +311,91 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     return () => {
       window.cancelAnimationFrame(rafId);
     };
-  }, [currentQuestion, getServerNow, room, user]);
+  }, [currentQuestion, getServerNow, isSimultaneous, room, user]);
 
-  // 回答権保持者が切断等で応答不能になった場合の自動タイムアウト救済（コーディネーター実行）
+  // 同時解答モード：全体締切カウントダウン＆救済＆締切／全員回答完了時の一括集計
   useEffect(() => {
-    if (!room || !user || !currentQuestion) return;
+    if (!room || !user || !currentQuestion || !isSimultaneous || room.status !== 'playing') {
+      setMultiBuzzLeftSec(null);
+      return;
+    }
+
+    const buzzEntries = Object.values(room.multiBuzzes);
+    if (buzzEntries.length === 0) {
+      setMultiBuzzLeftSec(null);
+      return;
+    }
+
+    const isCoordinator = getCoordinatorUid(room) === user.uid;
+    const roundKey = `${room.roomId}-${room.currentIndex}-${currentQuestion.id}`;
+
+    // もし最初の押下者が multiBuzzEndAt を書く前に切断していたらコーディネーターが補完
+    if (room.multiBuzzEndAt === null) {
+      if (isCoordinator && multiEndEnsureFiredKeyRef.current !== roundKey) {
+        multiEndEnsureFiredKeyRef.current = roundKey;
+        const fullTextMs = Array.from(currentQuestion.question).length * QUESTION_CHAR_INTERVAL_MS;
+        const minEndAtMs =
+          room.questionStartedAt > 0
+            ? room.questionStartedAt - room.questionElapsedOffset + fullTextMs + 2000
+            : undefined;
+        void ensureMultiBuzzEndAt(room.roomId, getServerNow(), minEndAtMs).catch((err) => {
+          multiEndEnsureFiredKeyRef.current = '';
+          console.warn('[MedHaya] 同時解答締切時刻の補完エラー:', err);
+        });
+      }
+      return;
+    }
+
+    // 締切残り秒数の表示更新
+    const updateLeft = () => {
+      const leftMs = Math.max(0, (room.multiBuzzEndAt ?? 0) - getServerNow());
+      setMultiBuzzLeftSec(leftMs / 1000);
+    };
+    updateLeft();
+    const countdownTimer = window.setInterval(updateLeft, 100);
+
+    // オンライン全員が回答完了（正解・誤答・時間切れ）したら締切を待たずに集計開始
+    const onlineUids = Object.entries(room.players)
+      .filter(([, p]) => p.online)
+      .map(([uid]) => uid);
+    const allFinished =
+      onlineUids.length > 0 &&
+      onlineUids.every((uid) => {
+        const entry = room.multiBuzzes[uid];
+        return Boolean(entry && entry.status !== 'answering');
+      });
+
+    let finalizeTimer: number | null = null;
+    if (isCoordinator && multiFinalizeFiredKeyRef.current !== roundKey) {
+      const triggerFinalize = () => {
+        if (multiFinalizeFiredKeyRef.current === roundKey) return;
+        multiFinalizeFiredKeyRef.current = roundKey;
+        void finalizeMultiBuzzRound(room, currentQuestion.id).catch((err) => {
+          multiFinalizeFiredKeyRef.current = '';
+          console.warn('[MedHaya] 同時解答の一括集計エラー:', err);
+        });
+      };
+
+      if (allFinished) {
+        triggerFinalize();
+      } else {
+        // 締切ギリギリに押された最終タップが届くよう 400ms の猶予後に確定
+        const waitMs = Math.max(0, room.multiBuzzEndAt + 400 - getServerNow());
+        finalizeTimer = window.setTimeout(triggerFinalize, waitMs);
+      }
+    }
+
+    return () => {
+      window.clearInterval(countdownTimer);
+      if (finalizeTimer !== null) {
+        window.clearTimeout(finalizeTimer);
+      }
+    };
+  }, [currentQuestion, getServerNow, isSimultaneous, room, user]);
+
+  // 1v1・2人対戦：回答権保持者が切断等で応答不能になった場合の自動タイムアウト救済
+  useEffect(() => {
+    if (!room || !user || !currentQuestion || isSimultaneous) return;
     if (room.status !== 'playing' || !room.currentBuzz) return;
     if (room.currentBuzz.uid === user.uid) return;
     if (getCoordinatorUid(room) !== user.uid) return;
@@ -315,9 +427,9 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [currentQuestion, getServerNow, room, user]);
+  }, [currentQuestion, getServerNow, isSimultaneous, room, user]);
 
-  // 正解・解説表示後（2.5秒）の自動次問題遷移（コーディネーター実行）
+  // 正解・解説表示後の自動次問題遷移（コーディネーター実行）
   useEffect(() => {
     if (!room || !user) return;
     if (room.status !== 'question_end' || room.questionEndAt === null) return;
@@ -419,26 +531,62 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       });
   }, [room, user]);
 
-  // 早押しボタン押下（RTDB runTransaction）
+  // 早押しボタン押下
   const handleBuzz = useCallback(async () => {
     if (!room || !user || !currentQuestion) return;
-    if (room.status !== 'playing' || room.currentBuzz !== null) return;
-    if (room.players[user.uid]?.lockedOutInCurrentQ) return;
+    if (room.status !== 'playing') return;
     if (buzzBusyRef.current) return;
 
-    buzzBusyRef.current = true;
-    soundManager.unlock();
-
+    const serverNow = getServerNow();
     const totalChars = Array.from(currentQuestion.question).length;
     const elapsedMs =
-      room.questionElapsedOffset + Math.max(0, getServerNow() - room.questionStartedAt);
+      room.questionElapsedOffset + Math.max(0, serverNow - room.questionStartedAt);
     const charIndex = Math.max(
       1,
       Math.min(totalChars, Math.floor(elapsedMs / QUESTION_CHAR_INTERVAL_MS)),
     );
 
+    if (isSimultaneous) {
+      if (room.multiBuzzes[user.uid]) return;
+      if (room.multiBuzzEndAt !== null && serverNow >= room.multiBuzzEndAt) return;
+
+      buzzBusyRef.current = true;
+      soundManager.unlock();
+      const fullTextMs = totalChars * QUESTION_CHAR_INTERVAL_MS;
+      const minEndAtMs =
+        room.questionStartedAt > 0
+          ? room.questionStartedAt - room.questionElapsedOffset + fullTextMs + 2000
+          : undefined;
+
+      try {
+        const won = await claimMultiBuzz(
+          room.roomId,
+          user.uid,
+          charIndex,
+          serverNow,
+          minEndAtMs,
+        );
+        if (won) {
+          soundManager.play('buzz');
+          setPanelSeed(`${room.roomId}-${room.currentIndex}-${Date.now()}`);
+        }
+      } catch (err) {
+        console.warn('[MedHaya] 同時早押し送信エラー:', err);
+      } finally {
+        buzzBusyRef.current = false;
+      }
+      return;
+    }
+
+    // 1v1・2人対戦：従来の先着1人独占
+    if (room.currentBuzz !== null) return;
+    if (room.players[user.uid]?.lockedOutInCurrentQ) return;
+
+    buzzBusyRef.current = true;
+    soundManager.unlock();
+
     try {
-      const won = await claimBuzzTransaction(room.roomId, user.uid, charIndex, getServerNow());
+      const won = await claimBuzzTransaction(room.roomId, user.uid, charIndex, serverNow);
       if (won) {
         soundManager.play('buzz');
         setPanelSeed(`${room.roomId}-${room.currentIndex}-${Date.now()}`);
@@ -448,14 +596,61 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     } finally {
       buzzBusyRef.current = false;
     }
-  }, [currentQuestion, getServerNow, room, user]);
+  }, [currentQuestion, getServerNow, isSimultaneous, room, user]);
 
   // 誤答・時間切れ共通ハンドラ
   const handleMyFailure = useCallback(
     (reason: 'wrong' | 'timeout', wrongAnswer: string) => {
-      if (!room || !user || !currentQuestion || !room.currentBuzz) return;
-      if (room.currentBuzz.uid !== user.uid) return;
+      if (!room || !user || !currentQuestion) return;
       if (actionSubmittingRef.current) return;
+
+      if (isSimultaneous) {
+        const myMulti = room.multiBuzzes[user.uid];
+        if (!myMulti || myMulti.status !== 'answering') return;
+        actionSubmittingRef.current = true;
+
+        soundManager.play('wrong');
+        showTransientOverlay(
+          {
+            type: reason,
+            label:
+              reason === 'timeout'
+                ? '時間切れ！（締切後に発表）'
+                : `不正解（締切後に発表）`,
+          },
+          850,
+        );
+
+        const roundKey = `${room.currentIndex}:${currentQuestion.id}`;
+        if (!mistakeRecordedRoundsRef.current.has(roundKey)) {
+          mistakeRecordedRoundsRef.current.add(roundKey);
+          void recordMistake({
+            uid: user.uid,
+            question: currentQuestion,
+            reason,
+            wrongAnswer: reason === 'wrong' ? wrongAnswer : '時間切れ',
+          }).catch((err) => {
+            console.warn('[MedHaya] 間違い履歴保存エラー:', err);
+          });
+        }
+
+        void finishMyMultiBuzz(
+          room.roomId,
+          user.uid,
+          reason,
+          myMulti.typedPrefix,
+          reason === 'wrong' ? wrongAnswer : undefined,
+        )
+          .catch((err) => {
+            console.warn('[MedHaya] 同時解答の誤答確定エラー:', err);
+          })
+          .finally(() => {
+            actionSubmittingRef.current = false;
+          });
+        return;
+      }
+
+      if (!room.currentBuzz || room.currentBuzz.uid !== user.uid) return;
       actionSubmittingRef.current = true;
 
       soundManager.play('wrong');
@@ -501,15 +696,61 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
           actionSubmittingRef.current = false;
         });
     },
-    [currentQuestion, room, showTransientOverlay, user],
+    [currentQuestion, isSimultaneous, room, showTransientOverlay, user],
   );
 
   // 文字パネルタップ
   const handleTapChar = useCallback(
     (char: string, expectedCharIndex: number) => {
-      if (!room || !user || !profile || !currentQuestion || !room.currentBuzz) return;
-      if (room.currentBuzz.uid !== user.uid) return;
+      if (!room || !user || !profile || !currentQuestion) return;
       if (actionSubmittingRef.current) return;
+
+      if (isSimultaneous) {
+        const myMulti = room.multiBuzzes[user.uid];
+        if (!myMulti || myMulti.status !== 'answering') return;
+        if (room.multiBuzzEndAt !== null && getServerNow() >= room.multiBuzzEndAt) return;
+
+        const typedPrefix = myMulti.typedPrefix;
+        if (Array.from(typedPrefix).length !== expectedCharIndex) return;
+
+        const evalRes = evaluatePanelInput(currentQuestion, typedPrefix, char);
+        if (evalRes.status === 'continue') {
+          soundManager.play('tap');
+          void updateMultiBuzzProgress(
+            room.roomId,
+            user.uid,
+            evalRes.nextPrefix,
+            getServerNow(),
+          ).catch((err) => {
+            console.warn('[MedHaya] 同時解答の入力同期エラー:', err);
+          });
+          return;
+        }
+
+        if (evalRes.status === 'correct') {
+          actionSubmittingRef.current = true;
+          soundManager.play('correct');
+          showTransientOverlay({ type: 'correct', label: '正解！（締切後に発表）' }, 850);
+          void finishMyMultiBuzz(
+            room.roomId,
+            user.uid,
+            'correct',
+            currentQuestion.answerReading,
+          )
+            .catch((err) => {
+              console.warn('[MedHaya] 同時解答の正解確定エラー:', err);
+            })
+            .finally(() => {
+              actionSubmittingRef.current = false;
+            });
+          return;
+        }
+
+        handleMyFailure('wrong', evalRes.wrongAnswer);
+        return;
+      }
+
+      if (!room.currentBuzz || room.currentBuzz.uid !== user.uid) return;
 
       const typedPrefix = room.currentBuzz.typedPrefix;
       if (Array.from(typedPrefix).length !== expectedCharIndex) return;
@@ -551,7 +792,16 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
 
       handleMyFailure('wrong', evalRes.wrongAnswer);
     },
-    [currentQuestion, getServerNow, handleMyFailure, profile, room, showTransientOverlay, user],
+    [
+      currentQuestion,
+      getServerNow,
+      handleMyFailure,
+      isSimultaneous,
+      profile,
+      room,
+      showTransientOverlay,
+      user,
+    ],
   );
 
   const handleMyTimeout = useCallback(() => {
@@ -711,46 +961,103 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
 
   // ===== 対戦中画面（ナビバー非表示） =====
   const myPlayer = room.players[user.uid];
+  const myMultiBuzz = isSimultaneous ? room.multiBuzzes[user.uid] : undefined;
+  const activeMultiBuzzCount = isSimultaneous ? Object.keys(room.multiBuzzes).length : 0;
+
   const displayPlayers: DisplayPlayer[] = Object.entries(room.players)
     .sort(([uidA], [uidB]) => {
       if (uidA === user.uid) return -1;
       if (uidB === user.uid) return 1;
       return uidA.localeCompare(uidB);
     })
-    .map(([uid, p]) => ({
-      uid,
-      nickname: p.nickname,
-      iconId: p.iconId,
-      score: p.score,
-      rating: room.mode === '1v1' ? p.rating : undefined,
-      isMe: uid === user.uid,
-      isBuzzed: room.currentBuzz?.uid === uid,
-      isLocked: p.lockedOutInCurrentQ,
-      isOffline: !p.online,
-    }));
+    .map(([uid, p]) => {
+      if (isSimultaneous && room.status === 'playing') {
+        const entry = room.multiBuzzes[uid];
+        const isMe = uid === user.uid;
+        return {
+          uid,
+          nickname: p.nickname,
+          iconId: p.iconId,
+          score: p.score,
+          isMe,
+          // 他人は「押したかどうか」のみ表示し、正誤や入力内容は締切まで完全に隠す
+          isBuzzed: isMe ? entry?.status === 'answering' : Boolean(entry),
+          isLocked: isMe ? Boolean(entry && entry.status !== 'answering') : false,
+          isOffline: !p.online,
+        };
+      }
 
-  const isMyBuzz = room.currentBuzz?.uid === user.uid;
-  const isOtherBuzz = room.currentBuzz !== null && room.currentBuzz.uid !== user.uid;
-  const activeAnswererName = room.currentBuzz
-    ? room.players[room.currentBuzz.uid]?.nickname
-    : undefined;
+      return {
+        uid,
+        nickname: p.nickname,
+        iconId: p.iconId,
+        score: p.score,
+        rating: room.mode === '1v1' ? p.rating : undefined,
+        isMe: uid === user.uid,
+        isBuzzed: room.currentBuzz?.uid === uid,
+        isLocked: p.lockedOutInCurrentQ,
+        isOffline: !p.online,
+      };
+    });
 
-  const buzzerMode: BuzzerPanelMode =
-    room.status === 'question_end'
-      ? 'answer_shown'
-      : isMyBuzz
-        ? 'my_answering'
-        : isOtherBuzz
-          ? 'other_answering'
-          : myPlayer?.lockedOutInCurrentQ
-            ? 'locked'
-            : 'ready';
+  let buzzerMode: BuzzerPanelMode;
+  let typedPrefix = '';
+  let localCharDeadlineAt: number | null = null;
+  let activeAnswererName: string | undefined;
+  let lockedTitle: string | undefined;
+  let lockedSubtitle: string | undefined;
+  let lockedTone: 'neutral' | 'success' | 'danger' = 'neutral';
 
-  // RTDBサーバー時刻基準の charDeadlineAt を端末ローカル時刻基準へ変換
-  const localCharDeadlineAt =
-    room.currentBuzz && room.currentBuzz.charDeadlineAt > 0
-      ? room.currentBuzz.charDeadlineAt - offsetMs
-      : null;
+  if (room.status === 'question_end') {
+    buzzerMode = 'answer_shown';
+  } else if (isSimultaneous) {
+    if (!myMultiBuzz) {
+      buzzerMode = 'ready';
+    } else if (myMultiBuzz.status === 'answering') {
+      buzzerMode = 'my_answering';
+      typedPrefix = myMultiBuzz.typedPrefix;
+      const effectiveServerDeadline =
+        room.multiBuzzEndAt !== null
+          ? Math.min(myMultiBuzz.charDeadlineAt, room.multiBuzzEndAt)
+          : myMultiBuzz.charDeadlineAt;
+      localCharDeadlineAt =
+        effectiveServerDeadline > 0 ? effectiveServerDeadline - offsetMs : null;
+    } else {
+      buzzerMode = 'locked';
+      if (myMultiBuzz.status === 'correct') {
+        lockedTitle = '正解！';
+        lockedSubtitle = '締切後にみんなの答えとスコアを発表します';
+        lockedTone = 'success';
+      } else if (myMultiBuzz.status === 'wrong') {
+        lockedTitle = '不正解（結果待ち）';
+        lockedSubtitle = '締切後にみんなの答えとスコアを発表します';
+        lockedTone = 'danger';
+      } else {
+        lockedTitle = '時間切れ（結果待ち）';
+        lockedSubtitle = '締切後にみんなの答えとスコアを発表します';
+        lockedTone = 'danger';
+      }
+    }
+  } else {
+    const isMyBuzz = room.currentBuzz?.uid === user.uid;
+    const isOtherBuzz = room.currentBuzz !== null && room.currentBuzz.uid !== user.uid;
+    activeAnswererName = room.currentBuzz
+      ? room.players[room.currentBuzz.uid]?.nickname
+      : undefined;
+    typedPrefix = room.currentBuzz?.typedPrefix ?? '';
+    localCharDeadlineAt =
+      room.currentBuzz && room.currentBuzz.charDeadlineAt > 0
+        ? room.currentBuzz.charDeadlineAt - offsetMs
+        : null;
+
+    buzzerMode = isMyBuzz
+      ? 'my_answering'
+      : isOtherBuzz
+        ? 'other_answering'
+        : myPlayer?.lockedOutInCurrentQ
+          ? 'locked'
+          : 'ready';
+  }
 
   const currentLog = room.roundLogs[room.currentIndex];
   const revealFullReading = room.status === 'question_end' && Boolean(currentLog?.winnerUid);
@@ -765,7 +1072,11 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
         退出
       </button>
       <span className="text-xs font-black tracking-wide">
-        {room.mode === '1v1' ? 'ランダムマッチ（1v1）' : `ルーム ${room.roomId}`}
+        {room.mode === '1v1'
+          ? 'ランダムマッチ（1v1）'
+          : isSimultaneous
+            ? `ルーム ${room.roomId}（同時解答）`
+            : `ルーム ${room.roomId}`}
       </span>
       <MuteToggleButton className="h-8 w-8 bg-white/15 text-white active:bg-white/25" />
     </header>
@@ -777,6 +1088,16 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       {opponentOfflineLeftSec !== null && (
         <div className="bg-rose-600 px-3 py-1.5 text-center text-xs font-black text-white tabular-nums">
           相手が切断しました（あと {opponentOfflineLeftSec} 秒で不戦勝）
+        </div>
+      )}
+
+      {/* 3人以上の同時解答受付カウントダウンバナー（正誤・入力内容は伏せたまま表示） */}
+      {isSimultaneous && room.status === 'playing' && activeMultiBuzzCount > 0 && (
+        <div className="flex items-center justify-between bg-amber-400 px-3 py-1.5 text-xs font-black text-amber-950">
+          <span>同時解答中（{activeMultiBuzzCount}人エントリー・内容は締切後公開）</span>
+          <span className="tabular-nums">
+            {multiBuzzLeftSec !== null ? `あと ${multiBuzzLeftSec.toFixed(1)}s` : '集計準備中'}
+          </span>
         </div>
       )}
 
@@ -792,7 +1113,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
             totalQuestions={room.settings.totalQuestions}
             isSuddenDeath={room.isSuddenDeath}
             visibleCharCount={visibleCharCount}
-            isPausedByBuzz={room.currentBuzz !== null}
+            isPausedByBuzz={!isSimultaneous && room.currentBuzz !== null}
             showAnswer={room.status === 'question_end'}
             roundOutcomeText={room.roundOutcomeText}
             overlay={overlay}
@@ -805,17 +1126,20 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
         )}
       </div>
 
-      {/* 下部：早押しボタン ⇄ 文字パネル＋1文字ごと5秒タイマー */}
+      {/* 下部：早押しボタン ⇄ 文字パネル＋タイマー */}
       <div className="px-3 pb-3.5">
         {currentQuestion && (
           <BuzzerAndPanel
             mode={buzzerMode}
             question={currentQuestion}
             activeAnswererName={activeAnswererName}
-            typedPrefix={room.currentBuzz?.typedPrefix ?? ''}
+            typedPrefix={typedPrefix}
             charDeadlineAt={localCharDeadlineAt}
             revealFullReading={revealFullReading}
             panelSeed={panelSeed}
+            lockedTitle={lockedTitle}
+            lockedSubtitle={lockedSubtitle}
+            lockedTone={lockedTone}
             onBuzz={() => void handleBuzz()}
             onTapChar={handleTapChar}
             onCharTimeout={handleMyTimeout}
