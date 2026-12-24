@@ -32,6 +32,8 @@ export const MatchmakingPage: React.FC = () => {
   const [attemptCount, setAttemptCount] = useState<number>(0);
 
   const matchedRef = useRef<boolean>(false);
+  const pairingBusyRef = useRef<boolean>(false);
+  const selfClaimingRoomIdRef = useRef<string | null>(null);
   const searchStartedAtRef = useRef<number>(Date.now());
   const questionsRef = useRef(questions);
   questionsRef.current = questions;
@@ -40,6 +42,7 @@ export const MatchmakingPage: React.FC = () => {
     (roomId: string) => {
       if (matchedRef.current) return;
       matchedRef.current = true;
+      selfClaimingRoomIdRef.current = null;
       setStatus('matched');
       soundManager.unlock();
       soundManager.play('matchFound');
@@ -61,6 +64,8 @@ export const MatchmakingPage: React.FC = () => {
 
     let cancelled = false;
     matchedRef.current = false;
+    pairingBusyRef.current = false;
+    selfClaimingRoomIdRef.current = null;
     searchStartedAtRef.current = Date.now();
     setStatus('searching');
     setElapsedMs(0);
@@ -93,7 +98,7 @@ export const MatchmakingPage: React.FC = () => {
     };
 
     const runSearchStep = async () => {
-      if (cancelled || matchedRef.current) return;
+      if (cancelled || matchedRef.current || pairingBusyRef.current) return;
       const elapsed = Date.now() - searchStartedAtRef.current;
       if (elapsed >= MATCHMAKING_TIMEOUT_MS) {
         cleanup();
@@ -102,6 +107,7 @@ export const MatchmakingPage: React.FC = () => {
         return;
       }
 
+      pairingBusyRef.current = true;
       const effectiveRange = getEffectiveMatchmakingRatingRange(elapsed);
       try {
         const roomId = await tryPairInMatchmaking(
@@ -109,6 +115,9 @@ export const MatchmakingPage: React.FC = () => {
           effectiveRange,
           questionsRef.current,
           getServerNow(),
+          (claimingId) => {
+            selfClaimingRoomIdRef.current = claimingId;
+          },
         );
         if (roomId && !cancelled) {
           cleanup();
@@ -116,6 +125,11 @@ export const MatchmakingPage: React.FC = () => {
         }
       } catch (err) {
         console.warn('[MedHaya] マッチング試行エラー:', err);
+      } finally {
+        pairingBusyRef.current = false;
+        if (!matchedRef.current) {
+          selfClaimingRoomIdRef.current = null;
+        }
       }
     };
 
@@ -129,6 +143,8 @@ export const MatchmakingPage: React.FC = () => {
         unsubscribeOwn = subscribeOwnMatchmakingEntry(user.uid, (entry) => {
           if (cancelled || matchedRef.current) return;
           if (entry?.status === 'matched' && entry.roomId) {
+            // 自分がペアリング処理中に一時ロックした roomId では早飛びしない
+            if (entry.roomId === selfClaimingRoomIdRef.current) return;
             cleanup();
             finalizeMatchAndNavigate(entry.roomId);
           }
@@ -160,6 +176,7 @@ export const MatchmakingPage: React.FC = () => {
     return () => {
       cancelled = true;
       cleanup();
+      selfClaimingRoomIdRef.current = null;
       if (!matchedRef.current) {
         void leaveMatchmakingQueue(user.uid).catch(() => undefined);
       }
