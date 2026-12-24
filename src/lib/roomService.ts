@@ -429,12 +429,15 @@ export async function startMultiRoomGame(
     roundOutcomeText: null,
     currentBuzz: null,
     roundLogs: null,
-    rematchVotes: null,
     rematchRoomId: null,
     finishReason: null,
     forfeitWinnerUid: null,
     status: 'playing',
   };
+
+  for (const uid of Object.keys(room.rematchVotes)) {
+    updates[`rematchVotes/${uid}`] = null;
+  }
 
   for (const uid of Object.keys(room.players)) {
     updates[`players/${uid}/score`] = 0;
