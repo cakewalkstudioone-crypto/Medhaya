@@ -9,29 +9,38 @@ import { SAMPLE_FALLBACK_QUESTIONS } from '../sampleQuestions';
 
 describe('pveEngine', () => {
   it('trigger_wordの末尾文字位置を正しく算出する', () => {
-    const q = SAMPLE_FALLBACK_QUESTIONS[0]; // 「...痛みの背部放散や...」
+    const q = SAMPLE_FALLBACK_QUESTIONS[0];
     const endIdx = getTriggerEndCharIndex(q);
     const chars = Array.from(q.question);
     expect(chars.slice(0, endIdx).join('').endsWith(q.triggerWord)).toBe(true);
   });
 
-  it('CPU速度（はやい < ふつう < ゆっくり）に応じて反応文字位置とタップ間隔が変わる', () => {
+  it('CPUレベル（教授 < 研修医 < 医学生）に応じて反応位置・全文後ディレイ・入力速度に大きな差がつく', () => {
     const q = SAMPLE_FALLBACK_QUESTIONS[0];
-    // 常に中央値寄りの乱数（誤答判定は0.5 > mistakeProbabilityなので正解プラン）
-    const fast = createCpuRoundPlan(q, 'fast', () => 0.5);
-    const normal = createCpuRoundPlan(q, 'normal', () => 0.5);
-    const slow = createCpuRoundPlan(q, 'slow', () => 0.5);
+    const totalChars = Array.from(q.question).length;
+    const professor = createCpuRoundPlan(q, 'fast', () => 0.5);
+    const resident = createCpuRoundPlan(q, 'normal', () => 0.5);
+    const student = createCpuRoundPlan(q, 'slow', () => 0.5);
 
-    expect(fast.willMistake).toBe(false);
-    expect(fast.buzzCharIndex).toBeLessThanOrEqual(normal.buzzCharIndex);
-    expect(normal.buzzCharIndex).toBeLessThanOrEqual(slow.buzzCharIndex);
-    expect(fast.tapIntervalMs).toBeLessThan(normal.tapIntervalMs);
-    expect(normal.tapIntervalMs).toBeLessThan(slow.tapIntervalMs);
+    expect(professor.willMistake).toBe(false);
+    expect(resident.willMistake).toBe(false);
+    expect(student.willMistake).toBe(false);
+
+    expect(professor.buzzCharIndex).toBeLessThan(resident.buzzCharIndex);
+    expect(resident.buzzCharIndex).toBeLessThanOrEqual(student.buzzCharIndex);
+    expect(student.buzzCharIndex).toBe(totalChars);
+
+    expect(professor.postFullTextDelayMs).toBe(0);
+    expect(student.postFullTextDelayMs).toBeGreaterThan(resident.postFullTextDelayMs);
+
+    expect(professor.tapIntervalMs).toBeLessThan(resident.tapIntervalMs);
+    expect(resident.tapIntervalMs).toBeLessThan(student.tapIntervalMs);
+    expect(professor.resumeDelayMs).toBeLessThan(resident.resumeDelayMs);
+    expect(resident.resumeDelayMs).toBeLessThan(student.resumeDelayMs);
   });
 
   it('CPUが誤答プランになったとき、trap_answers由来の分岐点で誤答ステップを生成する', () => {
-    const q = SAMPLE_FALLBACK_QUESTIONS[0]; // きゅうせいすいえん vs まんせいすいえん / きゅうせいたんのうえん
-    // 最初の乱数が0.01（mistakeProbability未満）なので誤答プランになる
+    const q = SAMPLE_FALLBACK_QUESTIONS[0];
     const plan = createCpuRoundPlan(q, 'normal', () => 0.01);
     expect(plan.willMistake).toBe(true);
     const lastStep = plan.steps[plan.steps.length - 1];
@@ -39,7 +48,7 @@ describe('pveEngine', () => {
   });
 
   it('confirmPrefixLength設定問題では先頭N文字到達でCPUの正解ステップが完了する', () => {
-    const q = SAMPLE_FALLBACK_QUESTIONS[4]; // confirmPrefixLength: 11
+    const q = SAMPLE_FALLBACK_QUESTIONS[4];
     const plan = createCpuRoundPlan(q, 'normal', () => 0.8);
     expect(plan.willMistake).toBe(false);
     expect(plan.steps).toHaveLength(11);
