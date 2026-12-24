@@ -4,7 +4,7 @@ import { PresetAvatar } from '../components/icons/PresetIcons';
 import { AppFrame, MuteToggleButton } from '../components/layout/AppFrame';
 import { APP_CONFIG } from '../config/appConfig';
 import { useAuth } from '../hooks/useAuth';
-import { getRankByRating, RANK_TIERS } from '../lib/gameConfig';
+import { getRankByRating, MAX_MULTI_PLAYERS, RANK_TIERS } from '../lib/gameConfig';
 import { refreshQuestionsInBackground } from '../lib/questionLoader';
 
 export const HomePage: React.FC = () => {
@@ -91,7 +91,6 @@ export const HomePage: React.FC = () => {
         to="/profile"
         className="quiz-tap relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-4 text-white shadow-card ring-1 ring-white/10 transition active:scale-[0.99]"
       >
-        {/* 背景の微光＆心電図アクセント */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute -right-10 -top-10 h-36 w-36 rounded-full bg-cyan-400/20 blur-2xl"
@@ -184,7 +183,7 @@ export const HomePage: React.FC = () => {
             対戦モードを選ぶ
           </h2>
           <span className="text-[11px] font-bold text-slate-400">
-            1文字パネル早押し
+            4択パネル早押し
           </span>
         </div>
 
@@ -193,7 +192,6 @@ export const HomePage: React.FC = () => {
           to="/matchmaking"
           className="quiz-tap group relative overflow-hidden rounded-2xl bg-gradient-to-br from-brand-600 via-blue-600 to-cyan-500 p-5 text-white shadow-card transition active:scale-[0.99]"
         >
-          {/* 背景の心電図ライン演出 */}
           <svg
             aria-hidden="true"
             viewBox="0 0 320 80"
@@ -266,7 +264,7 @@ export const HomePage: React.FC = () => {
                 </svg>
               </span>
               <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-black text-emerald-700">
-                2〜6人
+                2〜{MAX_MULTI_PLAYERS}人
               </span>
             </div>
 
@@ -275,7 +273,7 @@ export const HomePage: React.FC = () => {
                 フレンド対戦
               </p>
               <p className="mt-0.5 text-[11px] font-medium leading-snug text-slate-500">
-                招待URLで合流・問題数も自由に設定
+                招待URLで合流・最大{MAX_MULTI_PLAYERS}人＆問題数自由
               </p>
             </div>
           </Link>
@@ -305,7 +303,7 @@ export const HomePage: React.FC = () => {
                 </svg>
               </span>
               <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-black text-amber-700">
-                CPU戦
+                レート対応
               </span>
             </div>
 
@@ -314,7 +312,7 @@ export const HomePage: React.FC = () => {
                 ひとりで練習
               </p>
               <p className="mt-0.5 text-[11px] font-medium leading-snug text-slate-500">
-                医学生・研修医・教授の3段階と対戦
+                研修医・教授はランク集計対象
               </p>
             </div>
           </Link>
@@ -346,7 +344,7 @@ export const HomePage: React.FC = () => {
               間違えた問題をリベンジ復習
             </p>
             <p className="text-[11px] font-medium text-slate-500">
-              誤答・押し負けをパネル形式で即チェック
+              誤答・押し負けを4択パネルで即チェック
             </p>
           </div>
         </div>
