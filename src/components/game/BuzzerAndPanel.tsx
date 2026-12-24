@@ -12,7 +12,7 @@ export type BuzzerPanelMode =
   | 'ready'          // 早押し可能
   | 'my_answering'   // 自分が解答権を取得して文字パネル入力中
   | 'other_answering'// 他プレイヤー（またはCPU）が解答中
-  | 'locked'         // 自分がこの問題で誤答・時間切れロック中
+  | 'locked'         // 自分がこの問題で誤答・時間切れロック中／同時解答の締切待ち
   | 'answer_shown';  // ラウンド終了・解説表示中
 
 interface BuzzerAndPanelProps {
@@ -28,6 +28,12 @@ interface BuzzerAndPanelProps {
   revealFullReading?: boolean;
   /** ラウンド内ユニークキー（問題切替・再押下でパネル再生成） */
   panelSeed: string;
+  /** locked時のカスタム見出し（未指定なら「解答権ロック中」） */
+  lockedTitle?: string;
+  /** locked時のカスタム補足（未指定なら「この問題は押せません」） */
+  lockedSubtitle?: string;
+  /** locked時の配色（未指定なら neutral） */
+  lockedTone?: 'neutral' | 'success' | 'danger';
   /** 早押しボタン押下時 */
   onBuzz: () => void;
   /** 文字パネルタップ時 */
@@ -50,6 +56,9 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
   charDeadlineAt,
   revealFullReading = false,
   panelSeed,
+  lockedTitle,
+  lockedSubtitle,
+  lockedTone = 'neutral',
   onBuzz,
   onTapChar,
   onCharTimeout,
@@ -268,12 +277,23 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
     );
   }
 
-  // 4. 自分が誤答・時間切れロック中
+  // 4. 自分が誤答・時間切れロック中／同時解答の締切待ち
   if (mode === 'locked') {
+    const toneClass =
+      lockedTone === 'success'
+        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+        : lockedTone === 'danger'
+          ? 'border-rose-300 bg-rose-50 text-rose-800'
+          : 'border-slate-300 bg-slate-200 text-slate-500';
+
     return (
-      <div className="flex h-36 flex-col items-center justify-center rounded-2xl border-2 border-slate-300 bg-slate-200 text-slate-500">
-        <span className="text-lg font-black">解答権ロック中</span>
-        <span className="mt-1 text-xs font-bold">この問題は押せません</span>
+      <div
+        className={`flex h-36 flex-col items-center justify-center rounded-2xl border-2 px-4 text-center ${toneClass}`}
+      >
+        <span className="text-lg font-black">{lockedTitle ?? '解答権ロック中'}</span>
+        <span className="mt-1 text-xs font-bold opacity-85">
+          {lockedSubtitle ?? 'この問題は押せません'}
+        </span>
       </div>
     );
   }
