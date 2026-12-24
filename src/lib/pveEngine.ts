@@ -12,6 +12,10 @@ export interface CpuActionStep {
 export interface CpuRoundPlan {
   /** CPUが早押しする問題文の表示文字数（1始まり） */
   buzzCharIndex: number;
+  /** 問題文が全文表示された後に追加で待つ思考時間（ms） */
+  postFullTextDelayMs: number;
+  /** プレイヤー誤答後の再開時にCPUが押し直すまでの待ち時間（ms） */
+  resumeDelayMs: number;
   /** パネル1文字あたりの入力間隔（ms） */
   tapIntervalMs: number;
   /** CPUが順番に押す文字の計画（途中誤答を含む場合がある） */
@@ -80,7 +84,7 @@ function randomIntInclusive(min: number, max: number, rng: () => number): number
 }
 
 /**
- * CPUの1問あたりの挙動（押下文字数・入力ステップ・ひっかけ誤答）を生成する。
+ * CPUの1問あたりの挙動（押下文字数・全文後ディレイ・入力ステップ・ひっかけ誤答）を生成する。
  */
 export function createCpuRoundPlan(
   question: Question,
@@ -91,9 +95,22 @@ export function createCpuRoundPlan(
   const totalChars = Math.max(1, Array.from(question.question).length);
   const triggerEnd = getTriggerEndCharIndex(question);
 
-  const offset = randomIntInclusive(profile.triggerOffsetMin, profile.triggerOffsetMax, rng);
-  const minBuzzChar = Math.min(totalChars, Math.max(4, triggerEnd - 2));
-  const buzzCharIndex = Math.min(totalChars, Math.max(minBuzzChar, triggerEnd + offset));
+  let buzzCharIndex: number;
+  if (profile.forceFullText) {
+    buzzCharIndex = totalChars;
+  } else {
+    const offset = randomIntInclusive(profile.triggerOffsetMin, profile.triggerOffsetMax, rng);
+    const minBuzzChar = Math.min(
+      totalChars,
+      Math.max(4, triggerEnd - profile.maxLeadBeforeTrigger),
+    );
+    buzzCharIndex = Math.min(totalChars, Math.max(minBuzzChar, triggerEnd + offset));
+  }
+
+  const postFullTextDelayMs =
+    buzzCharIndex >= totalChars && profile.postFullTextDelayMaxMs > 0
+      ? randomIntInclusive(profile.postFullTextDelayMinMs, profile.postFullTextDelayMaxMs, rng)
+      : 0;
 
   const requiredLength = getRequiredAnswerLength(question);
   const answerChars = Array.from(question.answerReading).slice(0, requiredLength);
@@ -102,6 +119,8 @@ export function createCpuRoundPlan(
   if (!willMistake) {
     return {
       buzzCharIndex,
+      postFullTextDelayMs,
+      resumeDelayMs: profile.resumeDelayMs,
       tapIntervalMs: profile.tapIntervalMs,
       steps: answerChars.map((ch) => ({ tappedChar: ch, isCorrect: true })),
       willMistake: false,
@@ -139,6 +158,8 @@ export function createCpuRoundPlan(
 
   return {
     buzzCharIndex,
+    postFullTextDelayMs,
+    resumeDelayMs: profile.resumeDelayMs,
     tapIntervalMs: profile.tapIntervalMs,
     steps,
     willMistake: true,
