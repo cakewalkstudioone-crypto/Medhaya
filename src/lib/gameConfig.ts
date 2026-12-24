@@ -1,5 +1,11 @@
 import type { CpuSpeedId, ExamType, RankTier } from '../types/quiz';
 
+export const CORRECT_SCORE = 10;
+export const PENALTY_SCORE = -10;
+export const FIRST_BUZZ_MULTI_PENALTY_SCORE = -20;
+export const ONE_V_ONE_WIN_SCORE = 50;
+export const MATCH_START_COUNTDOWN_MS = 5000;
+
 /** 文字パネル枚数（4〜12で調整可能。デフォルトは2列×2段=4枚） */
 export const PANEL_COUNT = 4;
 export const MIN_PANEL_COUNT = 4;
