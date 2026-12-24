@@ -1,20 +1,23 @@
 import type { FirebaseOptions } from 'firebase/app';
 
+const env = import.meta.env;
+
+function readEnv(value: string | undefined): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 /**
- * Firebase Web SDK設定値
- * Firebaseコンソール「プロジェクトの設定 → マイアプリ（ウェブ）」から値を貼り付けてください。
- * 公開リポジトリに置いて問題ない設計ですが、必ず以下を併用してください：
- * 1. Firestore / Realtime Database のセキュリティルール適用（テストモード禁止）
- * 2. Google Cloud Console で APIキーのHTTPリファラー制限（https://<username>.github.io/*）
+ * Firebase Web SDK 設定値
+ * 公開リポジトリへ直書きせず、環境変数（.env.local / GitHub Actions Secrets）から読み込む。
  */
 export const firebaseConfig: FirebaseOptions = {
-  apiKey: 'AIzaSyAdmqUXiaCQJ4cVlIAx50jwlT7oH1n7MLU',
-  authDomain: 'medheya-3698d.firebaseapp.com',
-  databaseURL: 'https://medheya-3698d-default-rtdb.asia-southeast1.firebasedatabase.app/',
-  projectId: 'medheya-3698d',
-  storageBucket: 'medheya-3698d.firebasestorage.app',
-  messagingSenderId: '438307411533',
-  appId: '1:438307411533:web:d5239d110eb2307cdcae04',
+  apiKey: readEnv(env.VITE_FIREBASE_API_KEY),
+  authDomain: readEnv(env.VITE_FIREBASE_AUTH_DOMAIN),
+  databaseURL: readEnv(env.VITE_FIREBASE_DATABASE_URL),
+  projectId: readEnv(env.VITE_FIREBASE_PROJECT_ID),
+  storageBucket: readEnv(env.VITE_FIREBASE_STORAGE_BUCKET),
+  messagingSenderId: readEnv(env.VITE_FIREBASE_MESSAGING_SENDER_ID),
+  appId: readEnv(env.VITE_FIREBASE_APP_ID),
 };
 
 export const FIREBASE_CONFIG_REQUIRED_KEYS: readonly (keyof FirebaseOptions)[] = [
