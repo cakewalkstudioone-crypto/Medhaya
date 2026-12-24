@@ -21,6 +21,8 @@ import { requireRtdb } from './firebase';
 import {
   CHAR_TIME_LIMIT_MS,
   CORRECT_SCORE,
+  FIRST_BUZZ_MULTI_PENALTY_SCORE,
+  MATCH_START_COUNTDOWN_MS,
   MAX_MULTI_PLAYERS,
   ONE_V_ONE_MAX_QUESTIONS,
   ONE_V_ONE_WIN_SCORE,
@@ -83,6 +85,38 @@ export interface RoomPlayerIdentity {
 /** 3人以上のフレンド対戦かどうか（2人以下は従来の先着1人独占） */
 export function isSimultaneousRoom(room: Pick<RoomData, 'mode' | 'players'>): boolean {
   return room.mode === 'multi' && Object.keys(room.players).length >= 3;
+}
+
+/**
+- 試合開始直後（第1問の初回スタート）に挟むカウントダウン時間（ms）を返す。
+- 1問目の誤答後再開や2問目以降は 0 を返す。
+ */
+export function getQuestionStartDelayMs(room: RoomData): number {
+  const hasFirstRoundLog = (room.roundLogs[0]?.buzzHistory.length ?? 0) > 0;
+  if (room.currentIndex === 0 && room.questionElapsedOffset === 0 && !hasFirstRoundLog) {
+    return MATCH_START_COUNTDOWN_MS;
+  }
+  return 0;
+}
+
+/** カウントダウンを加味した、問題文が実際に流れ始めるサーバー時刻（ms） */
+export function getEffectiveQuestionStartedAt(room: RoomData): number {
+  if (room.questionStartedAt <= 0) return 0;
+  return room.questionStartedAt + getQuestionStartDelayMs(room);
+}
+
+/** 再戦成立に必要な投票対象UID一覧を返す（UI表示と成立判定で共通利用） */
+export function getRematchTargetUids(
+  room: Pick<RoomData, 'mode' | 'players' | 'rematchVotes'>,
+): string[] {
+  const allUids = Object.keys(room.players);
+  if (room.mode === '1v1') {
+    return allUids;
+  }
+  const activeUids = allUids.filter(
+    (uid) => Boolean(room.players[uid]?.online) || Boolean(room.rematchVotes[uid]),
+  );
+  return activeUids.length >= 2 ? activeUids : allUids;
 }
 
 export function generateRoomId(rng: () => number = Math.random): string {
@@ -186,6 +220,36 @@ function parseMultiBuzzes(raw: unknown): Record<string, MultiBuzzEntry> {
   return multiBuzzes;
 }
 
+function parsePlayersMap(raw: unknown): Record<string, RoomPlayerState> {
+  const players: Record<string, RoomPlayerState> = {};
+  if (!raw || typeof raw !== 'object') return players;
+
+  for (const [uid, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!val || typeof val !== 'object') continue;
+    const p = val as Record<string, unknown>;
+    players[uid] = {
+      nickname: typeof p.nickname === 'string' ? p.nickname : 'プレイヤー',
+      iconId: typeof p.iconId === 'string' ? p.iconId : 'stethoscope',
+      rating: typeof p.rating === 'number' ? p.rating : 1200,
+      score: typeof p.score === 'number' ? p.score : 0,
+      online: Boolean(p.online),
+      lastSeen: typeof p.lastSeen === 'number' ? p.lastSeen : 0,
+      lockedOutInCurrentQ: Boolean(p.lockedOutInCurrentQ),
+      ready: Boolean(p.ready),
+    };
+  }
+  return players;
+}
+
+function parseBooleanMap(raw: unknown): Record<string, boolean> {
+  const map: Record<string, boolean> = {};
+  if (!raw || typeof raw !== 'object') return map;
+  for (const [uid, val] of Object.entries(raw as Record<string, unknown>)) {
+    map[uid] = val === true;
+  }
+  return map;
+}
+
 export function parseRoomSnapshot(roomId: string, raw: unknown): RoomData | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -215,24 +279,6 @@ export function parseRoomSnapshot(roomId: string, raw: unknown): RoomData | null
           : MAX_MULTI_PLAYERS,
   };
 
-  const players: Record<string, RoomPlayerState> = {};
-  if (obj.players && typeof obj.players === 'object') {
-    for (const [uid, val] of Object.entries(obj.players as Record<string, unknown>)) {
-      if (!val || typeof val !== 'object') continue;
-      const p = val as Record<string, unknown>;
-      players[uid] = {
-        nickname: typeof p.nickname === 'string' ? p.nickname : 'プレイヤー',
-        iconId: typeof p.iconId === 'string' ? p.iconId : 'stethoscope',
-        rating: typeof p.rating === 'number' ? p.rating : 1200,
-        score: typeof p.score === 'number' ? p.score : 0,
-        online: Boolean(p.online),
-        lastSeen: typeof p.lastSeen === 'number' ? p.lastSeen : 0,
-        lockedOutInCurrentQ: Boolean(p.lockedOutInCurrentQ),
-        ready: Boolean(p.ready),
-      };
-    }
-  }
-
   let currentBuzz: CurrentBuzzState | null = null;
   if (obj.currentBuzz && typeof obj.currentBuzz === 'object') {
     const b = obj.currentBuzz as Record<string, unknown>;
@@ -261,20 +307,6 @@ export function parseRoomSnapshot(roomId: string, raw: unknown): RoomData | null
     }
   }
 
-  const ratingApplied: Record<string, boolean> = {};
-  if (obj.ratingApplied && typeof obj.ratingApplied === 'object') {
-    for (const [uid, val] of Object.entries(obj.ratingApplied as Record<string, unknown>)) {
-      ratingApplied[uid] = val === true;
-    }
-  }
-
-  const rematchVotes: Record<string, boolean> = {};
-  if (obj.rematchVotes && typeof obj.rematchVotes === 'object') {
-    for (const [uid, val] of Object.entries(obj.rematchVotes as Record<string, unknown>)) {
-      rematchVotes[uid] = val === true;
-    }
-  }
-
   const finishReason =
     obj.finishReason === 'normal' || obj.finishReason === 'forfeit'
       ? obj.finishReason
@@ -297,13 +329,13 @@ export function parseRoomSnapshot(roomId: string, raw: unknown): RoomData | null
     finishReason,
     forfeitWinnerUid: typeof obj.forfeitWinnerUid === 'string' ? obj.forfeitWinnerUid : null,
     rematchRoomId: typeof obj.rematchRoomId === 'string' ? obj.rematchRoomId : null,
-    players,
+    players: parsePlayersMap(obj.players),
     currentBuzz,
     multiBuzzEndAt: typeof obj.multiBuzzEndAt === 'number' ? obj.multiBuzzEndAt : null,
     multiBuzzes: parseMultiBuzzes(obj.multiBuzzes),
     roundLogs,
-    ratingApplied,
-    rematchVotes,
+    ratingApplied: parseBooleanMap(obj.ratingApplied),
+    rematchVotes: parseBooleanMap(obj.rematchVotes),
   };
 }
 
@@ -601,7 +633,7 @@ async function appendRoundBuzzLog(
 }
 
 /**
-- 正解確定処理：+1pt加算・ラウンドログ記録・question_end遷移
+- 正解確定処理：+10pt加算・ラウンドログ記録・question_end遷移
  */
 export async function submitCorrectAnswer(
   room: RoomData,
@@ -628,12 +660,12 @@ export async function submitCorrectAnswer(
     currentBuzz: null,
     status: 'question_end',
     questionEndAt: serverTimestamp(),
-    roundOutcomeText: `${nickname} が${buzzCharIndex}文字目で正解！`,
+    roundOutcomeText: `${nickname} が${buzzCharIndex}文字目で正解！（+${CORRECT_SCORE}pt）`,
   });
 }
 
 /**
-- 誤答／時間切れ処理：-1pt・ロック・ログ記録・残りプレイヤーがいれば問題文再開
+- 誤答／時間切れ処理：-10pt（下限0pt）・ロック・ログ記録・残りプレイヤーがいれば問題文再開
  */
 export async function submitBuzzFailure(
   room: RoomData,
@@ -656,6 +688,14 @@ export async function submitBuzzFailure(
 
   await appendRoundBuzzLog(room.roomId, room.currentIndex, questionId, entry, null);
 
+  // 最新スコアを取得して 0pt 未満にならないように計算
+  const scoreSnap = await get(ref(rtdb, `rooms/${room.roomId}/players/${targetUid}/score`));
+  const currentScore =
+    typeof scoreSnap.val() === 'number'
+      ? (scoreSnap.val() as number)
+      : (room.players[targetUid]?.score ?? 0);
+  const nextScore = Math.max(0, currentScore + PENALTY_SCORE);
+
   const playerEntries = Object.entries(room.players);
   const allLockedOut = playerEntries.every(([uid, p]) => {
     if (uid === targetUid) return true;
@@ -664,7 +704,7 @@ export async function submitBuzzFailure(
 
   if (allLockedOut) {
     await update(ref(rtdb, `rooms/${room.roomId}`), {
-      [`players/${targetUid}/score`]: increment(PENALTY_SCORE),
+      [`players/${targetUid}/score`]: nextScore,
       [`players/${targetUid}/lockedOutInCurrentQ`]: true,
       currentBuzz: null,
       status: 'question_end',
@@ -675,7 +715,7 @@ export async function submitBuzzFailure(
   }
 
   await update(ref(rtdb, `rooms/${room.roomId}`), {
-    [`players/${targetUid}/score`]: increment(PENALTY_SCORE),
+    [`players/${targetUid}/score`]: nextScore,
     [`players/${targetUid}/lockedOutInCurrentQ`]: true,
     currentBuzz: null,
     questionElapsedOffset: resumeElapsedOffsetMs,
@@ -821,7 +861,8 @@ export async function finishMyMultiBuzz(
 }
 
 /**
-- 同時解答モードの締切／全員回答完了時に、コーディネーターが一括集計して結果を開示する
+- 同時解答モードの締切／全員回答完了時に、コーディネーターが一括集計して結果を開示する。
+- 正解: +10pt / 通常の誤答・時間切れ: -10pt / 一番初めに押した人の誤答・時間切れ: -20pt（いずれも下限0pt）。
  */
 export async function finalizeMultiBuzzRound(
   room: RoomData,
@@ -839,16 +880,25 @@ export async function finalizeMultiBuzzRound(
   );
   if (!claimed.committed) return;
 
-  // 直前の入力を拾いこぼさないよう RTDB から最新の multiBuzzes を取得する
-  const buzzSnap = await get(ref(rtdb, `rooms/${room.roomId}/multiBuzzes`));
+  // 直前の入力やスコアを取りこぼさないよう RTDB から最新データを取得
+  const [buzzSnap, playersSnap] = await Promise.all([
+    get(ref(rtdb, `rooms/${room.roomId}/multiBuzzes`)),
+    get(ref(rtdb, `rooms/${room.roomId}/players`)),
+  ]);
   const latestMap = parseMultiBuzzes(buzzSnap.val());
+  const latestPlayers = parsePlayersMap(playersSnap.val());
 
+  // ボタンを押した順（サーバー到達時刻 buzzedAt 昇順、同値時は文字数昇順）でソート
   const entries = Object.values(latestMap)
-    .filter((entry) => Boolean(room.players[entry.uid]))
+    .filter((entry) => Boolean(latestPlayers[entry.uid] ?? room.players[entry.uid]))
     .sort((a, b) => {
-      if (a.charIndex !== b.charIndex) return a.charIndex - b.charIndex;
-      return a.buzzedAt - b.buzzedAt;
+      const aTime = a.buzzedAt > 0 ? a.buzzedAt : Number.MAX_SAFE_INTEGER;
+      const bTime = b.buzzedAt > 0 ? b.buzzedAt : Number.MAX_SAFE_INTEGER;
+      if (aTime !== bTime) return aTime - bTime;
+      return a.charIndex - b.charIndex;
     });
+
+  const firstBuzzUid = entries[0]?.uid ?? null;
 
   const buzzHistory: BuzzLogEntry[] = [];
   const correctLabels: string[] = [];
@@ -863,7 +913,9 @@ export async function finalizeMultiBuzzRound(
   };
 
   for (const entry of entries) {
-    const nickname = room.players[entry.uid]?.nickname ?? 'プレイヤー';
+    const player = latestPlayers[entry.uid] ?? room.players[entry.uid];
+    const nickname = player?.nickname ?? 'プレイヤー';
+    const currentScore = player?.score ?? 0;
     const resolvedStatus: 'correct' | 'wrong' | 'timeout' =
       entry.status === 'answering' ? 'timeout' : entry.status;
 
@@ -880,21 +932,27 @@ export async function finalizeMultiBuzzRound(
     if (resolvedStatus === 'correct') {
       if (!winnerUid) winnerUid = entry.uid;
       correctLabels.push(`${nickname}(${entry.charIndex}文字)`);
-      updates[`players/${entry.uid}/score`] = increment(CORRECT_SCORE);
+      updates[`players/${entry.uid}/score`] = currentScore + CORRECT_SCORE;
     } else {
+      const isFirstBuzzer = entry.uid === firstBuzzUid;
+      const penalty = isFirstBuzzer ? FIRST_BUZZ_MULTI_PENALTY_SCORE : PENALTY_SCORE;
+      const nextScore = Math.max(0, currentScore + penalty);
+      const reasonLabel = resolvedStatus === 'timeout' ? '時間切れ' : '誤答';
       wrongLabels.push(
-        `${nickname}(${resolvedStatus === 'timeout' ? '時間切れ' : '誤答'})`,
+        isFirstBuzzer
+          ? `${nickname}(1番押し${reasonLabel} ${penalty}pt)`
+          : `${nickname}(${reasonLabel} ${penalty}pt)`,
       );
-      updates[`players/${entry.uid}/score`] = increment(PENALTY_SCORE);
+      updates[`players/${entry.uid}/score`] = nextScore;
       updates[`players/${entry.uid}/lockedOutInCurrentQ`] = true;
     }
   }
 
   let outcomeText = 'スルー（解答なし）';
   if (correctLabels.length > 0 && wrongLabels.length > 0) {
-    outcomeText = `正解：${correctLabels.join('・')} ／ 不正解：${wrongLabels.join('・')}`;
+    outcomeText = `正解(+${CORRECT_SCORE}pt)：${correctLabels.join('・')} ／ 不正解：${wrongLabels.join('・')}`;
   } else if (correctLabels.length > 0) {
-    outcomeText = `正解：${correctLabels.join('・')}`;
+    outcomeText = `正解(+${CORRECT_SCORE}pt)：${correctLabels.join('・')}`;
   } else if (wrongLabels.length > 0) {
     outcomeText = `正解者なし（${wrongLabels.join('・')}）`;
   }
@@ -1105,43 +1163,37 @@ export async function claimDisconnectForfeit(
 }
 
 /**
-- 再戦投票を記録し、必要人数が揃ったら新しいルームを作成して rematchRoomId を共有する
+- RTDBの最新投票を確認し、必要人数が揃っていれば新ルームを作成して rematchRoomId を共有する
  */
-export async function castRematchVote(
+export async function tryCreateRematchRoomIfReady(
   room: RoomData,
   myIdentity: RoomPlayerIdentity,
   allQuestions: readonly Question[],
 ): Promise<string | null> {
   const rtdb = requireRtdb();
-  await set(ref(rtdb, `rooms/${room.roomId}/rematchVotes/${myIdentity.uid}`), true);
+  const [playersSnap, votesSnap, existingRematchSnap] = await Promise.all([
+    get(ref(rtdb, `rooms/${room.roomId}/players`)),
+    get(ref(rtdb, `rooms/${room.roomId}/rematchVotes`)),
+    get(ref(rtdb, `rooms/${room.roomId}/rematchRoomId`)),
+  ]);
 
-  const playerUids = Object.keys(room.players);
-  const requiredUids =
-    room.mode === '1v1'
-      ? playerUids
-      : playerUids.filter((uid) => room.players[uid]?.online || uid === myIdentity.uid);
+  if (typeof existingRematchSnap.val() === 'string' && existingRematchSnap.val().length > 0) {
+    return existingRematchSnap.val() as string;
+  }
 
-  const votedUids = new Set(
-    Object.entries(room.rematchVotes)
-      .filter(([, voted]) => voted)
-      .map(([uid]) => uid),
-  );
-  votedUids.add(myIdentity.uid);
+  const latestPlayers = parsePlayersMap(playersSnap.val());
+  const latestVotes = parseBooleanMap(votesSnap.val());
+  const playersMap = Object.keys(latestPlayers).length > 0 ? latestPlayers : room.players;
 
-  const allVoted = requiredUids.length >= 2 && requiredUids.every((uid) => votedUids.has(uid));
+  const requiredUids = getRematchTargetUids({
+    mode: room.mode,
+    players: playersMap,
+    rematchVotes: latestVotes,
+  });
+
+  const allVoted =
+    requiredUids.length >= 2 && requiredUids.every((uid) => latestVotes[uid] === true);
   if (!allVoted) return null;
-
-  const rematchRoomIdRef = ref(rtdb, `rooms/${room.roomId}/rematchRoomId`);
-  const candidateRoomId = generateRoomId();
-  const claimed = await runTransaction(
-    rematchRoomIdRef,
-    (current: unknown) => {
-      if (typeof current === 'string' && current.length > 0) return undefined;
-      return candidateRoomId;
-    },
-    { applyLocally: false },
-  );
-  if (!claimed.committed) return null;
 
   const picked = selectQuestionsForMatch(
     allQuestions,
@@ -1149,10 +1201,11 @@ export async function castRematchVote(
     room.mode === '1v1' ? ONE_V_ONE_MAX_QUESTIONS : room.settings.totalQuestions,
     1,
   );
+  if (picked.length === 0) return null;
 
   const nextPlayers: Record<string, unknown> = {};
   for (const uid of requiredUids) {
-    const p = room.players[uid];
+    const p = playersMap[uid];
     nextPlayers[uid] = buildInitialPlayerState(
       {
         uid,
@@ -1164,6 +1217,8 @@ export async function castRematchVote(
     );
   }
 
+  // 先に新ルームを作成してから rematchRoomId を書き込む（遷移先の未作成待ちを防ぐ）
+  const candidateRoomId = generateRoomId();
   await set(ref(rtdb, `rooms/${candidateRoomId}`), {
     mode: room.mode,
     hostUid: room.hostUid && requiredUids.includes(room.hostUid) ? room.hostUid : myIdentity.uid,
@@ -1184,5 +1239,33 @@ export async function castRematchVote(
     players: nextPlayers,
   });
 
+  const rematchRoomIdRef = ref(rtdb, `rooms/${room.roomId}/rematchRoomId`);
+  const claimed = await runTransaction(
+    rematchRoomIdRef,
+    (current: unknown) => {
+      if (typeof current === 'string' && current.length > 0) return undefined;
+      return candidateRoomId;
+    },
+    { applyLocally: false },
+  );
+
+  if (!claimed.committed) {
+    const winnerId = claimed.snapshot.val();
+    return typeof winnerId === 'string' ? winnerId : null;
+  }
+
   return candidateRoomId;
+}
+
+/**
+- 再戦投票を記録し、必要人数が揃ったら新しいルームを作成して rematchRoomId を共有する
+ */
+export async function castRematchVote(
+  room: RoomData,
+  myIdentity: RoomPlayerIdentity,
+  allQuestions: readonly Question[],
+): Promise<string | null> {
+  const rtdb = requireRtdb();
+  await set(ref(rtdb, `rooms/${room.roomId}/rematchVotes/${myIdentity.uid}`), true);
+  return tryCreateRematchRoomIfReady(room, myIdentity, allQuestions);
 }
