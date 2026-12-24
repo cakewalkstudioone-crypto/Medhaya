@@ -8,6 +8,8 @@ import { useServerTimeOffset } from '../hooks/useServerTimeOffset';
 import {
   MATCHMAKING_ANY_RATING_AFTER_MS,
   MATCHMAKING_TIMEOUT_MS,
+  ONE_V_ONE_MAX_QUESTIONS,
+  ONE_V_ONE_WIN_SCORE,
 } from '../lib/gameConfig';
 import {
   enterMatchmakingQueue,
@@ -264,7 +266,7 @@ export const MatchmakingPage: React.FC = () => {
           </p>
 
           <p className="mt-2 text-[11px] text-slate-400">
-            5点先取・最大10問・Eloレート戦
+            {ONE_V_ONE_WIN_SCORE}pt先取・最大{ONE_V_ONE_MAX_QUESTIONS}問・Eloレート戦
           </p>
 
           <button
