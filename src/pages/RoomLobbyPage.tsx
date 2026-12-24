@@ -436,12 +436,17 @@ export const RoomLobbyPage: React.FC = () => {
         )}
       </section>
 
-      {/* プレイヤー枠 */}
+      {/* プレイヤー枠（最大50人でも崩れないスクロールリスト） */}
       <section className="rounded-2xl bg-white p-4 shadow-card">
-        <p className="text-xs font-bold text-slate-500">
-          参加プレイヤー（{MIN_MULTI_PLAYERS}〜{room.settings.maxPlayers}人）
-        </p>
-        <ul className="mt-2.5 grid grid-cols-2 gap-2">
+        <div className="flex items-center justify-between">
+          <p className="text-xs font-bold text-slate-500">
+            参加プレイヤー（{MIN_MULTI_PLAYERS}〜{room.settings.maxPlayers}人）
+          </p>
+          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-black text-emerald-700 tabular-nums">
+            {playerList.length}人参加中
+          </span>
+        </div>
+        <ul className="mt-2.5 grid max-h-56 grid-cols-2 gap-2 overflow-y-auto pr-0.5">
           {playerList.map((p) => (
             <li
               key={p.uid}
@@ -449,7 +454,7 @@ export const RoomLobbyPage: React.FC = () => {
                 p.isMe ? 'border-emerald-300 bg-emerald-50/60' : 'border-slate-200 bg-slate-50'
               }`}
             >
-              <PresetAvatar iconId={p.iconId} size={34} />
+              <PresetAvatar iconId={p.iconId} size={32} />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-xs font-black text-slate-800">{p.nickname}</p>
                 <div className="mt-0.5 flex items-center gap-1">
