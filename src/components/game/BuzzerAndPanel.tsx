@@ -130,46 +130,48 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
   const progressRatio = Math.max(0, Math.min(1, remainingMs / CHAR_TIME_LIMIT_MS));
   const isWarning = remainingMs <= TIMER_WARNING_THRESHOLD_MS;
 
-  // 入力スロット表示（大きく見やすいサイズに自動調整）
+  // 日本語が入っていく解答スロット（特大サイズ＆太枠で見やすく表示）
   const renderInputSlots = (filledAll: boolean) => {
     const slotCount = answerChars.length;
     const sizeClass =
       slotCount >= 12
-        ? 'h-9 w-8 text-base rounded-lg'
+        ? 'h-12 w-11 text-2xl rounded-xl'
         : slotCount >= 8
-          ? 'h-11 w-10 text-xl rounded-xl'
-          : 'h-12 w-11 text-2xl rounded-xl';
+          ? 'h-14 w-12 text-3xl rounded-xl'
+          : 'h-16 w-14 text-4xl rounded-2xl';
 
     return (
-      <div className="flex flex-wrap items-center justify-center gap-1.5">
-        {answerChars.map((ch, idx) => {
-          const isFilled = filledAll || idx < typedChars.length;
-          const isCurrent = !filledAll && idx === currentCharIndex && mode === 'my_answering';
-          const isConfirmEdge =
-            question.confirmPrefixLength !== null && idx === requiredLength - 1;
+      <div className="rounded-xl border border-slate-200/80 bg-slate-50/90 px-2 py-2.5">
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
+          {answerChars.map((ch, idx) => {
+            const isFilled = filledAll || idx < typedChars.length;
+            const isCurrent = !filledAll && idx === currentCharIndex && mode === 'my_answering';
+            const isConfirmEdge =
+              question.confirmPrefixLength !== null && idx === requiredLength - 1;
 
-          return (
-            <span
-              key={`${question.id}-slot-${idx}`}
-              className={`flex items-center justify-center border-2 font-black transition-all ${sizeClass} ${
-                filledAll
-                  ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
-                  : isFilled
-                    ? 'border-brand-500 bg-brand-50 text-brand-700'
-                    : isCurrent
-                      ? 'scale-105 border-amber-400 bg-amber-50 text-amber-600 shadow-sm'
-                      : 'border-slate-300 bg-white text-slate-300'
-              } ${isConfirmEdge && !filledAll ? 'ring-2 ring-amber-300/80' : ''}`}
-            >
-              {filledAll ? ch : isFilled ? typedChars[idx] : ''}
-            </span>
-          );
-        })}
+            return (
+              <span
+                key={`${question.id}-slot-${idx}`}
+                className={`flex items-center justify-center border-[3px] font-black leading-none transition-all ${sizeClass} ${
+                  filledAll
+                    ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
+                    : isFilled
+                      ? 'border-brand-500 bg-brand-50 text-brand-700 shadow-sm'
+                      : isCurrent
+                        ? 'scale-105 border-amber-400 bg-amber-50 text-amber-600 shadow'
+                        : 'border-slate-300 bg-white text-slate-300'
+                } ${isConfirmEdge && !filledAll ? 'ring-2 ring-amber-300/90' : ''}`}
+              >
+                {filledAll ? ch : isFilled ? typedChars[idx] : ''}
+              </span>
+            );
+          })}
+        </div>
       </div>
     );
   };
 
-  // 1. 自分が解答中：大型入力スロット ＋ 1文字カウントダウン ＋ 特大4択パネル（2列×2段）
+  // 1. 自分が解答中：特大入力スロット ＋ 1文字カウントダウン ＋ 特大4択パネル（2列×2段）
   if (mode === 'my_answering') {
     const isFourChoice = panels.length <= 4;
 
@@ -199,7 +201,7 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
         {/* 文字パネル（4択時は2列×2段の特大ボタン） */}
         <div
           className={`mt-3 grid ${
-            isFourChoice ? 'grid-cols-2 gap-3' : 'grid-cols-4 gap-2'
+            isFourChoice ? 'grid-cols-2 gap-2.5' : 'grid-cols-4 gap-2'
           }`}
         >
           {panels.map((ch, idx) => (
@@ -209,7 +211,7 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
               onClick={() => handlePanelClick(ch)}
               className={`quiz-tap flex items-center justify-center rounded-2xl border-2 border-slate-200 bg-slate-50 font-black text-slate-900 shadow-sm transition active:scale-95 active:border-brand-500 active:bg-brand-50 active:text-brand-700 ${
                 isFourChoice
-                  ? 'h-20 min-h-[80px] text-4xl'
+                  ? 'h-[74px] min-h-[74px] text-4xl sm:h-20'
                   : 'h-14 min-h-[56px] text-2xl'
               }`}
             >
@@ -245,7 +247,7 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
     return (
       <div className="flex flex-col gap-2.5">
         {revealFullReading && (
-          <div className="rounded-2xl border border-emerald-200 bg-white px-3 py-3 shadow-card">
+          <div className="rounded-2xl border border-emerald-200 bg-white px-2.5 py-2.5 shadow-card">
             {renderInputSlots(true)}
           </div>
         )}
