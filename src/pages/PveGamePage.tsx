@@ -19,6 +19,7 @@ import {
   CORRECT_SCORE,
   CPU_SPEED_LIST,
   CPU_SPEED_PROFILES,
+  MATCH_START_COUNTDOWN_MS,
   MAX_CUSTOM_QUESTIONS,
   MIN_CUSTOM_QUESTIONS,
   PENALTY_SCORE,
@@ -44,7 +45,7 @@ import {
 import type { BuzzLogEntry, CpuSpeedId, Question, RoundLog } from '../types/quiz';
 
 type PveStage = 'setup' | 'playing' | 'finished';
-type RoundPhase = 'reading' | 'my_answering' | 'cpu_answering' | 'answer_shown';
+type RoundPhase = 'countdown' | 'reading' | 'my_answering' | 'cpu_answering' | 'answer_shown';
 type QuestionCountMode = 'preset' | 'custom';
 
 const CPU_ICON_ID = 'brain';
@@ -143,6 +144,7 @@ export const PveGamePage: React.FC = () => {
 
   // 1問ごとの進行ステート
   const [roundPhase, setRoundPhase] = useState<RoundPhase>('reading');
+  const [startCountdownSec, setStartCountdownSec] = useState<number | null>(null);
   const [visibleCharCount, setVisibleCharCount] = useState<number>(0);
   const [throughRemainingSec, setThroughRemainingSec] = useState<number | null>(null);
   const [myLocked, setMyLocked] = useState<boolean>(false);
@@ -302,7 +304,6 @@ export const PveGamePage: React.FC = () => {
       currentBuzzCharRef.current = 0;
 
       readingOffsetMsRef.current = 0;
-      readingStartedAtRef.current = performance.now();
       fullTextReachedAtRef.current = null;
 
       setQuestionIndex(nextIdx);
@@ -317,10 +318,53 @@ export const PveGamePage: React.FC = () => {
       setRoundOutcomeText(null);
       setOverlay(null);
       setPanelSeed(`${targetQuestion.id}-${nextIdx}-${Date.now()}`);
-      setRoundPhase('reading');
+
+      if (nextIdx === 0 && !suddenDeath) {
+        setStartCountdownSec(Math.ceil(MATCH_START_COUNTDOWN_MS / 1000));
+        setRoundPhase('countdown');
+      } else {
+        setStartCountdownSec(null);
+        readingStartedAtRef.current = performance.now();
+        setRoundPhase('reading');
+      }
     },
     [clearAllTimers],
   );
+
+  // 第1問開始前の5秒カウントダウンループ
+  useEffect(() => {
+    if (stage !== 'playing' || roundPhase !== 'countdown') return;
+
+    const endAt = performance.now() + MATCH_START_COUNTDOWN_MS;
+    let lastSec: number | null = null;
+    let rafId = 0;
+
+    const tick = () => {
+      const remainingMs = endAt - performance.now();
+      if (remainingMs <= 0) {
+        setStartCountdownSec(null);
+        readingOffsetMsRef.current = 0;
+        readingStartedAtRef.current = performance.now();
+        fullTextReachedAtRef.current = null;
+        setRoundPhase('reading');
+        return;
+      }
+
+      const leftSec = Math.max(1, Math.ceil(remainingMs / 1000));
+      if (lastSec !== leftSec) {
+        lastSec = leftSec;
+        setStartCountdownSec(leftSec);
+        soundManager.play('tick');
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [roundPhase, stage]);
 
   const advanceToNextQuestion = useCallback(() => {
     if (nextRoundTimerRef.current !== null) {
@@ -450,7 +494,7 @@ export const PveGamePage: React.FC = () => {
             finishRound(
               question,
               CPU_PLAYER_ID,
-              `CPU（${CPU_SPEED_PROFILES[cpuSpeed].label}）が${buzzedAtChar}文字目で正解！`,
+              `CPU（${CPU_SPEED_PROFILES[cpuSpeed].label}）が${buzzedAtChar}文字目で正解！（+${CORRECT_SCORE}pt）`,
               true,
             );
             return;
@@ -461,7 +505,7 @@ export const PveGamePage: React.FC = () => {
         } else {
           const wrongAnswer = `${builtPrefix}${step.tappedChar}`;
           soundManager.play('wrong');
-          setCpuScore((prev) => prev + PENALTY_SCORE);
+          setCpuScore((prev) => Math.max(0, prev + PENALTY_SCORE));
           setCpuLocked(true);
           cpuLockedRef.current = true;
           currentRoundBuzzesRef.current.push({
@@ -589,13 +633,13 @@ export const PveGamePage: React.FC = () => {
     setRoundPhase('my_answering');
   }, [currentQuestion]);
 
-  // 自分の誤答・時間切れ処理
+  // 自分の誤答・時間切れ処理（下限0pt）
   const handleMyFailure = useCallback(
     (reason: 'wrong' | 'timeout', wrongAnswer: string) => {
       if (!currentQuestion || roundPhaseRef.current !== 'my_answering' || !user) return;
 
       soundManager.play('wrong');
-      setMyScore((prev) => prev + PENALTY_SCORE);
+      setMyScore((prev) => Math.max(0, prev + PENALTY_SCORE));
       setMyLocked(true);
       myLockedRef.current = true;
       setCharDeadlineAt(null);
@@ -666,11 +710,11 @@ export const PveGamePage: React.FC = () => {
           result: 'correct',
         });
 
-        showTransientOverlay({ type: 'correct', label: '正解！ +1pt' }, 750);
+        showTransientOverlay({ type: 'correct', label: `正解！ +${CORRECT_SCORE}pt` }, 750);
         finishRound(
           currentQuestion,
           user.uid,
-          `${profile?.nickname ?? 'あなた'} が${buzzChar}文字目で正解！`,
+          `${profile?.nickname ?? 'あなた'} が${buzzChar}文字目で正解！（+${CORRECT_SCORE}pt）`,
           true,
         );
         return;
@@ -1034,8 +1078,11 @@ export const PveGamePage: React.FC = () => {
     },
   ];
 
-  const buzzerMode: BuzzerPanelMode =
-    roundPhase === 'my_answering'
+  const isCountingDown = roundPhase === 'countdown' && startCountdownSec !== null;
+
+  const buzzerMode: BuzzerPanelMode = isCountingDown
+    ? 'locked'
+    : roundPhase === 'my_answering'
       ? 'my_answering'
       : roundPhase === 'cpu_answering'
         ? 'other_answering'
@@ -1056,6 +1103,7 @@ export const PveGamePage: React.FC = () => {
         type="button"
         onClick={() => {
           clearAllTimers();
+          setStartCountdownSec(null);
           setStage('setup');
         }}
         className="quiz-tap rounded-lg bg-white/15 px-2.5 py-1 text-xs font-bold text-white active:bg-white/25"
@@ -1073,7 +1121,7 @@ export const PveGamePage: React.FC = () => {
     <AppFrame header={header} bodyClassName="h-[calc(100dvh-48px)] justify-between overflow-hidden">
       <PlayerBar players={displayPlayers} mode="1v1" />
 
-      <div className="flex min-h-0 flex-1 flex-col px-3 py-2.5">
+      <div className="relative flex min-h-0 flex-1 flex-col px-3 py-2.5">
         {currentQuestion && (
           <QuestionCard
             question={currentQuestion}
@@ -1088,6 +1136,18 @@ export const PveGamePage: React.FC = () => {
             throughRemainingSec={throughRemainingSec}
           />
         )}
+
+        {isCountingDown && (
+          <div className="pointer-events-none absolute inset-3 flex flex-col items-center justify-center rounded-2xl bg-slate-900/75 text-white backdrop-blur-[2px]">
+            <p className="text-xs font-bold tracking-widest text-amber-300">READY...</p>
+            <p className="mt-1 text-7xl font-black tabular-nums drop-shadow">
+              {startCountdownSec}
+            </p>
+            <p className="mt-2 text-xs font-bold text-slate-200">
+              第1問がまもなく始まります
+            </p>
+          </div>
+        )}
       </div>
 
       <div className="px-3 pb-3.5">
@@ -1100,6 +1160,13 @@ export const PveGamePage: React.FC = () => {
             charDeadlineAt={charDeadlineAt}
             revealFullReading={revealFullReading}
             panelSeed={panelSeed}
+            lockedTitle={isCountingDown ? 'まもなく開始！' : undefined}
+            lockedSubtitle={
+              isCountingDown
+                ? `あと ${startCountdownSec} 秒で第1問がスタートします`
+                : undefined
+            }
+            lockedTone="neutral"
             onBuzz={handleMyBuzz}
             onTapChar={handleTapPanel}
             onCharTimeout={handleMyTimeout}
