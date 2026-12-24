@@ -1,3 +1,13 @@
+const rawAdminUids =
+  typeof import.meta.env.VITE_ADMIN_UIDS === 'string'
+    ? import.meta.env.VITE_ADMIN_UIDS
+    : '';
+
+const parsedAdminUids: readonly string[] = rawAdminUids
+  .split(',')
+  .map((uid) => uid.trim())
+  .filter((uid) => uid.length > 0);
+
 /**
  * アプリ全体の公開設定（GitHub Pages静的配信向け）
  * アプリ名・CSV配信先・管理者UIDはここで一括変更できます。
@@ -19,9 +29,10 @@ export const APP_CONFIG = {
   SOUND_MUTE_STORAGE_KEY: 'medhaya_sound_muted_v1',
   /**
    * 提案管理画面（/#/admin/proposals）を開ける管理者のFirebase Auth UID一覧
+   * GitHub Secrets（VITE_ADMIN_UIDS）または .env.local のカンマ区切り値から読み込みます。
    * Firestoreセキュリティルール側にも同じUIDを設定してください。
    */
-  ADMIN_UIDS: [] as readonly string[],
+  ADMIN_UIDS: parsedAdminUids,
 } as const;
 
 export function isAdminUid(uid: string | null | undefined): boolean {
