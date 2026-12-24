@@ -80,30 +80,33 @@ async function runTransactionWithSyncedCache<T>(
   targetRef: DatabaseReference,
   updateFn: (current: unknown) => T | undefined,
 ) {
-  let unsubscribe: (() => void) | null = null;
-  await new Promise<void>((resolve) => {
-    let settled = false;
-    unsubscribe = onValue(
-      targetRef,
-      () => {
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
-      },
-      () => {
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
-      },
-    );
+  let resolveSync!: () => void;
+  const synced = new Promise<void>((resolve) => {
+    resolveSync = resolve;
   });
 
+  let settled = false;
+  const unsubscribe = onValue(
+    targetRef,
+    () => {
+      if (!settled) {
+        settled = true;
+        resolveSync();
+      }
+    },
+    () => {
+      if (!settled) {
+        settled = true;
+        resolveSync();
+      }
+    },
+  );
+
   try {
+    await synced;
     return await runTransaction(targetRef, updateFn, { applyLocally: false });
   } finally {
-    unsubscribe?.();
+    unsubscribe();
   }
 }
 
