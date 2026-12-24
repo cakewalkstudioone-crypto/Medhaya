@@ -18,6 +18,7 @@ import { useServerTimeOffset } from '../hooks/useServerTimeOffset';
 import { apply1v1RatingIdempotent, calculateEloDelta } from '../lib/elo';
 import {
   ANSWER_DISPLAY_MS,
+  CORRECT_SCORE,
   DISCONNECT_FORFEIT_MS,
   QUESTION_CHAR_INTERVAL_MS,
   WAIT_AFTER_FULL_TEXT_MS,
@@ -36,6 +37,8 @@ import {
   finishMyMultiBuzz,
   finishRoundAsThrough,
   getCoordinatorUid,
+  getEffectiveQuestionStartedAt,
+  getRematchTargetUids,
   getSortedRoundLogs,
   isSimultaneousRoom,
   isValidRoomId,
@@ -43,6 +46,7 @@ import {
   resolve1v1OutcomeForUser,
   submitBuzzFailure,
   submitCorrectAnswer,
+  tryCreateRematchRoomIfReady,
   updateBuzzProgress,
   updateMultiBuzzProgress,
 } from '../lib/roomService';
@@ -56,10 +60,12 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
   const { getServerNow, offsetMs } = useServerTimeOffset();
   const { room, loading: roomLoading, error: roomError } = useRoom(roomId);
 
+  // リザルト画面でも再戦投票の人数判定のためオンライン状態を維持する
   const isParticipant = Boolean(room && user && room.players[user.uid]);
-  useRoomPresence(roomId, user?.uid, Boolean(room && isParticipant && room.status !== 'finished'));
+  useRoomPresence(roomId, user?.uid, Boolean(room && isParticipant));
 
   const [visibleCharCount, setVisibleCharCount] = useState<number>(0);
+  const [startCountdownSec, setStartCountdownSec] = useState<number | null>(null);
   const [throughRemainingSec, setThroughRemainingSec] = useState<number | null>(null);
   const [multiBuzzLeftSec, setMultiBuzzLeftSec] = useState<number | null>(null);
   const [overlay, setOverlay] = useState<QuestionFeedbackOverlay>(null);
@@ -73,6 +79,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
   const buzzBusyRef = useRef<boolean>(false);
   const actionSubmittingRef = useRef<boolean>(false);
   const visibleCharCountRef = useRef<number>(0);
+  const lastCountdownTickRef = useRef<number | null>(null);
   const lastRoundKeyRef = useRef<string>('');
   const lastObservedBuzzLogCountRef = useRef<number>(0);
   const lastObservedQuestionEndRef = useRef<number | null>(null);
@@ -84,6 +91,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
   const advanceFiredRoundRef = useRef<number>(-1);
   const multiFinalizeFiredKeyRef = useRef<string>('');
   const multiEndEnsureFiredKeyRef = useRef<string>('');
+  const rematchEnsureStartedRef = useRef<boolean>(false);
   const offlineSinceMapRef = useRef<Record<string, number>>({});
   const forfeitClaimedRef = useRef<boolean>(false);
 
@@ -132,7 +140,9 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     if (lastRoundKeyRef.current !== roundKey) {
       lastRoundKeyRef.current = roundKey;
       visibleCharCountRef.current = 0;
+      lastCountdownTickRef.current = null;
       setVisibleCharCount(0);
+      setStartCountdownSec(null);
       setThroughRemainingSec(null);
       setMultiBuzzLeftSec(null);
       setOverlay(null);
@@ -150,6 +160,36 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       navigate(`/game/${room.rematchRoomId}`, { replace: true });
     }
   }, [navigate, room?.rematchRoomId, roomId]);
+
+  // 再戦投票が揃ったのに同時押し等ですれ違った場合の自動補完（コーディネーター実行）
+  useEffect(() => {
+    if (!room || !user || !profile || questions.length === 0) return;
+    if (room.status !== 'finished' || room.rematchRoomId) return;
+    if (rematchEnsureStartedRef.current) return;
+
+    const targetUids = getRematchTargetUids(room);
+    const allVoted =
+      targetUids.length >= 2 && targetUids.every((uid) => room.rematchVotes[uid] === true);
+    if (!allVoted) return;
+
+    const coordinator = getCoordinatorUid(room) ?? targetUids[0];
+    if (coordinator !== user.uid) return;
+
+    rematchEnsureStartedRef.current = true;
+    void tryCreateRematchRoomIfReady(
+      room,
+      {
+        uid: user.uid,
+        nickname: profile.nickname,
+        iconId: profile.iconId,
+        rating: profile.rating,
+      },
+      questions,
+    ).catch((err) => {
+      rematchEnsureStartedRef.current = false;
+      console.warn('[MedHaya] 再戦ルーム作成補完エラー:', err);
+    });
+  }, [profile, questions, room, user]);
 
   // 複数人ルームで waiting に戻された場合ロビーへ
   useEffect(() => {
@@ -235,7 +275,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     }
   }, [currentQuestion, isSimultaneous, room, showTransientOverlay, user]);
 
-  // 問題文進行のサーバー時刻同期ループ（.info/serverTimeOffset + questionStartedAt）
+  // 問題文進行＆開始前5秒カウントダウンのサーバー時刻同期ループ
   useEffect(() => {
     if (!room || !currentQuestion) return;
     const allChars = Array.from(currentQuestion.question);
@@ -244,6 +284,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     if (room.status === 'question_end' || room.status === 'finished') {
       visibleCharCountRef.current = totalChars;
       setVisibleCharCount(totalChars);
+      setStartCountdownSec(null);
       setThroughRemainingSec(null);
       return;
     }
@@ -253,20 +294,45 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       const stoppedAt = Math.min(totalChars, Math.max(1, room.currentBuzz.charIndex));
       visibleCharCountRef.current = stoppedAt;
       setVisibleCharCount(stoppedAt);
+      setStartCountdownSec(null);
       setThroughRemainingSec(null);
       return;
     }
 
     if (room.status !== 'playing' || room.questionStartedAt <= 0) return;
 
+    const effectiveStartAt = getEffectiveQuestionStartedAt(room);
     const fullTextMs = totalChars * QUESTION_CHAR_INTERVAL_MS;
     const hasMultiBuzzes = isSimultaneous && Object.keys(room.multiBuzzes).length > 0;
     let rafId = 0;
 
     const tick = () => {
       const serverNow = getServerNow();
+
+      // 試合開始前の5秒カウントダウン
+      if (serverNow < effectiveStartAt) {
+        const leftSec = Math.max(1, Math.ceil((effectiveStartAt - serverNow) / 1000));
+        if (lastCountdownTickRef.current !== leftSec) {
+          lastCountdownTickRef.current = leftSec;
+          setStartCountdownSec(leftSec);
+          soundManager.play('tick');
+        }
+        if (visibleCharCountRef.current !== 0) {
+          visibleCharCountRef.current = 0;
+          setVisibleCharCount(0);
+        }
+        setThroughRemainingSec(null);
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
+
+      if (lastCountdownTickRef.current !== null) {
+        lastCountdownTickRef.current = null;
+        setStartCountdownSec(null);
+      }
+
       const elapsedMs =
-        room.questionElapsedOffset + Math.max(0, serverNow - room.questionStartedAt);
+        room.questionElapsedOffset + Math.max(0, serverNow - effectiveStartAt);
       const nextCount = Math.min(totalChars, Math.floor(elapsedMs / QUESTION_CHAR_INTERVAL_MS));
 
       if (nextCount !== visibleCharCountRef.current) {
@@ -276,7 +342,6 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
 
       if (elapsedMs >= fullTextMs) {
         if (hasMultiBuzzes) {
-          // 同時解答モードで誰かがすでに押しているときはスルーではなく multiBuzzEndAt の締切を使う
           setThroughRemainingSec(null);
         } else {
           const waitLeftSec = Math.max(
@@ -329,14 +394,14 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     const isCoordinator = getCoordinatorUid(room) === user.uid;
     const roundKey = `${room.roomId}-${room.currentIndex}-${currentQuestion.id}`;
 
-    // もし最初の押下者が multiBuzzEndAt を書く前に切断していたらコーディネーターが補完
     if (room.multiBuzzEndAt === null) {
       if (isCoordinator && multiEndEnsureFiredKeyRef.current !== roundKey) {
         multiEndEnsureFiredKeyRef.current = roundKey;
         const fullTextMs = Array.from(currentQuestion.question).length * QUESTION_CHAR_INTERVAL_MS;
+        const effectiveStartAt = getEffectiveQuestionStartedAt(room);
         const minEndAtMs =
-          room.questionStartedAt > 0
-            ? room.questionStartedAt - room.questionElapsedOffset + fullTextMs + 2000
+          effectiveStartAt > 0
+            ? effectiveStartAt - room.questionElapsedOffset + fullTextMs + 2000
             : undefined;
         void ensureMultiBuzzEndAt(room.roomId, getServerNow(), minEndAtMs).catch((err) => {
           multiEndEnsureFiredKeyRef.current = '';
@@ -346,7 +411,6 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       return;
     }
 
-    // 締切残り秒数の表示更新
     const updateLeft = () => {
       const leftMs = Math.max(0, (room.multiBuzzEndAt ?? 0) - getServerNow());
       setMultiBuzzLeftSec(leftMs / 1000);
@@ -354,7 +418,6 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     updateLeft();
     const countdownTimer = window.setInterval(updateLeft, 100);
 
-    // オンライン全員が回答完了（正解・誤答・時間切れ）したら締切を待たずに集計開始
     const onlineUids = Object.entries(room.players)
       .filter(([, p]) => p.online)
       .map(([uid]) => uid);
@@ -379,7 +442,6 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       if (allFinished) {
         triggerFinalize();
       } else {
-        // 締切ギリギリに押された最終タップが届くよう 400ms の猶予後に確定
         const waitMs = Math.max(0, room.multiBuzzEndAt + 400 - getServerNow());
         finalizeTimer = window.setTimeout(triggerFinalize, waitMs);
       }
@@ -538,9 +600,13 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     if (buzzBusyRef.current) return;
 
     const serverNow = getServerNow();
+    const effectiveStartAt = getEffectiveQuestionStartedAt(room);
+    // 開始前5秒カウントダウン中は押せない
+    if (effectiveStartAt <= 0 || serverNow < effectiveStartAt) return;
+
     const totalChars = Array.from(currentQuestion.question).length;
     const elapsedMs =
-      room.questionElapsedOffset + Math.max(0, serverNow - room.questionStartedAt);
+      room.questionElapsedOffset + Math.max(0, serverNow - effectiveStartAt);
     const charIndex = Math.max(
       1,
       Math.min(totalChars, Math.floor(elapsedMs / QUESTION_CHAR_INTERVAL_MS)),
@@ -553,10 +619,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       buzzBusyRef.current = true;
       soundManager.unlock();
       const fullTextMs = totalChars * QUESTION_CHAR_INTERVAL_MS;
-      const minEndAtMs =
-        room.questionStartedAt > 0
-          ? room.questionStartedAt - room.questionElapsedOffset + fullTextMs + 2000
-          : undefined;
+      const minEndAtMs = effectiveStartAt - room.questionElapsedOffset + fullTextMs + 2000;
 
       try {
         const won = await claimMultiBuzz(
@@ -616,7 +679,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
             label:
               reason === 'timeout'
                 ? '時間切れ！（締切後に発表）'
-                : `不正解（締切後に発表）`,
+                : '不正解（締切後に発表）',
           },
           850,
         );
@@ -730,7 +793,10 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
         if (evalRes.status === 'correct') {
           actionSubmittingRef.current = true;
           soundManager.play('correct');
-          showTransientOverlay({ type: 'correct', label: '正解！（締切後に発表）' }, 850);
+          showTransientOverlay(
+            { type: 'correct', label: `正解！ +${CORRECT_SCORE}pt（締切後に発表）` },
+            850,
+          );
           void finishMyMultiBuzz(
             room.roomId,
             user.uid,
@@ -773,7 +839,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       if (evalRes.status === 'correct') {
         actionSubmittingRef.current = true;
         soundManager.play('correct');
-        showTransientOverlay({ type: 'correct', label: '正解！ +1pt' }, 800);
+        showTransientOverlay({ type: 'correct', label: `正解！ +${CORRECT_SCORE}pt` }, 800);
         void submitCorrectAnswer(
           room,
           user.uid,
@@ -907,15 +973,10 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       }
     }
 
+    const targetVoterUids = getRematchTargetUids(room);
     const myVoted = Boolean(room.rematchVotes[user.uid]);
-    const votedCount = Object.values(room.rematchVotes).filter(Boolean).length;
-    const targetVoterCount =
-      room.mode === '1v1'
-        ? Object.keys(room.players).length
-        : Math.max(
-            2,
-            Object.values(room.players).filter((p) => p.online).length,
-          );
+    const votedCount = targetVoterUids.filter((uid) => Boolean(room.rematchVotes[uid])).length;
+    const targetVoterCount = Math.max(2, targetVoterUids.length);
     const rematchLabel = myVoted
       ? `再戦待機中 (${votedCount}/${targetVoterCount})`
       : votedCount > 0
@@ -980,7 +1041,6 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
           iconId: p.iconId,
           score: p.score,
           isMe,
-          // 他人は「押したかどうか」のみ表示し、正誤や入力内容は締切まで完全に隠す
           isBuzzed: isMe ? entry?.status === 'answering' : Boolean(entry),
           isLocked: isMe ? Boolean(entry && entry.status !== 'answering') : false,
           isOffline: !p.online,
@@ -1010,6 +1070,11 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
 
   if (room.status === 'question_end') {
     buzzerMode = 'answer_shown';
+  } else if (startCountdownSec !== null) {
+    buzzerMode = 'locked';
+    lockedTitle = 'まもなく開始！';
+    lockedSubtitle = `あと ${startCountdownSec} 秒で第1問がスタートします`;
+    lockedTone = 'neutral';
   } else if (isSimultaneous) {
     if (!myMultiBuzz) {
       buzzerMode = 'ready';
@@ -1025,7 +1090,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     } else {
       buzzerMode = 'locked';
       if (myMultiBuzz.status === 'correct') {
-        lockedTitle = '正解！';
+        lockedTitle = `正解！ (+${CORRECT_SCORE}pt)`;
         lockedSubtitle = '締切後にみんなの答えとスコアを発表します';
         lockedTone = 'success';
       } else if (myMultiBuzz.status === 'wrong') {
@@ -1094,7 +1159,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       {/* 3人以上の同時解答受付カウントダウンバナー（正誤・入力内容は伏せたまま表示） */}
       {isSimultaneous && room.status === 'playing' && activeMultiBuzzCount > 0 && (
         <div className="flex items-center justify-between bg-amber-400 px-3 py-1.5 text-xs font-black text-amber-950">
-          <span>同時解答中（{activeMultiBuzzCount}人エントリー・内容は締切後公開）</span>
+          <span>同時解答中（{activeMultiBuzzCount}人エントリー・1番押し誤答は-20pt）</span>
           <span className="tabular-nums">
             {multiBuzzLeftSec !== null ? `あと ${multiBuzzLeftSec.toFixed(1)}s` : '集計準備中'}
           </span>
@@ -1104,8 +1169,8 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       {/* 上部：プレイヤー枠 */}
       <PlayerBar players={displayPlayers} mode={room.mode === '1v1' ? '1v1' : 'multi'} />
 
-      {/* 中央：カード型問題文エリア */}
-      <div className="flex min-h-0 flex-1 flex-col px-3 py-2.5">
+      {/* 中央：カード型問題文エリア ＋ 開始前5秒カウントダウンオーバーレイ */}
+      <div className="relative flex min-h-0 flex-1 flex-col px-3 py-2.5">
         {currentQuestion ? (
           <QuestionCard
             question={currentQuestion}
@@ -1122,6 +1187,18 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
         ) : (
           <div className="flex flex-1 items-center justify-center rounded-2xl bg-white p-5 text-xs font-bold text-slate-500 shadow-card">
             問題データを読み込んでいます...
+          </div>
+        )}
+
+        {startCountdownSec !== null && (
+          <div className="pointer-events-none absolute inset-3 flex flex-col items-center justify-center rounded-2xl bg-slate-900/75 text-white backdrop-blur-[2px]">
+            <p className="text-xs font-bold tracking-widest text-amber-300">READY...</p>
+            <p className="mt-1 text-7xl font-black tabular-nums drop-shadow">
+              {startCountdownSec}
+            </p>
+            <p className="mt-2 text-xs font-bold text-slate-200">
+              第1問がまもなく始まります
+            </p>
           </div>
         )}
       </div>
