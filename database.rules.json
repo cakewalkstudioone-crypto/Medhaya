@@ -98,6 +98,7 @@
           }
         },
         "rematchVotes": {
+          ".write": "auth != null && !newData.exists() && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()",
           "$uid": {
             ".write": "auth != null && (auth.uid == $uid || (!newData.exists() && root.child('rooms').child($roomId).child('players').child(auth.uid).exists()))",
             ".validate": "!newData.exists() || newData.isBoolean()"
