@@ -14,7 +14,7 @@ export const QUESTION_CHAR_INTERVAL_MS = 120;
 /** 全文表示後、誰も押さなかった場合にスルー終了する猶予（ミリ秒） */
 export const WAIT_AFTER_FULL_TEXT_MS = 5000;
 /** 正解・解説を表示してから次の問題へ自動遷移する時間（ミリ秒） */
-export const ANSWER_DISPLAY_MS = 2500;
+export const ANSWER_DISPLAY_MS = 5000;
 
 /** 得点設定 */
 export const CORRECT_SCORE = 1;
