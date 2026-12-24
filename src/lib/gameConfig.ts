@@ -22,12 +22,6 @@ export const WAIT_AFTER_FULL_TEXT_MS = 5000;
 /** 正解・解説を表示してから次の問題へ自動遷移する時間（ミリ秒） */
 export const ANSWER_DISPLAY_MS = 5000;
 
-/** 得点設定 */
-export const CORRECT_SCORE = 1;
-export const PENALTY_SCORE = -1;
-
-/** 1v1対戦ルール */
-export const ONE_V_ONE_WIN_SCORE = 5;
 export const ONE_V_ONE_MAX_QUESTIONS = 10;
 
 /** 複数人ルームルール */
