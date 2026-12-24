@@ -1,8 +1,15 @@
-import { doc, getDoc, setDoc, updateDoc, type DocumentData } from 'firebase/firestore';
+import {
+  doc,
+  getDoc,
+  runTransaction,
+  setDoc,
+  updateDoc,
+  type DocumentData,
+} from 'firebase/firestore';
 import { DEFAULT_ICON_ID, PRESET_ICONS } from '../components/icons/PresetIcons';
 import type { UserProfile } from '../types/quiz';
 import { requireDb } from './firebase';
-import { ELO_INITIAL_RATING } from './gameConfig';
+import { ELO_INITIAL_RATING, ELO_K_FACTOR } from './gameConfig';
 import { calculateNextLoginStreak, getJstDateString } from './jstDate';
 
 export const NICKNAME_MIN_LENGTH = 2;
@@ -168,6 +175,68 @@ export async function updateUserIcon(uid: string, rawIconId: string): Promise<st
     updatedAt: Date.now(),
   });
   return iconId;
+}
+
+export interface PveRatingUpdateResult {
+  ratingBefore: number;
+  ratingDelta: number;
+  ratingAfter: number;
+  currentStreak: number;
+}
+
+/**
+ * PvE（研修医・教授）での対戦結果をEloレーティング・戦績としてFirestoreへ反映する
+ */
+export async function applyPveRatedMatchResult(
+  uid: string,
+  cpuVirtualRating: number,
+  outcome: 'win' | 'lose' | 'draw',
+): Promise<PveRatingUpdateResult> {
+  const db = requireDb();
+  const userRef = doc(db, 'users', uid);
+
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(userRef);
+    const data = snap.exists() ? snap.data() : undefined;
+
+    const ratingBefore =
+      typeof data?.rating === 'number' ? data.rating : ELO_INITIAL_RATING;
+    const prevWins = typeof data?.wins === 'number' ? data.wins : 0;
+    const prevLosses = typeof data?.losses === 'number' ? data.losses : 0;
+    const prevDraws = typeof data?.draws === 'number' ? data.draws : 0;
+    const prevStreak = typeof data?.currentStreak === 'number' ? data.currentStreak : 0;
+    const prevMaxStreak = typeof data?.maxStreak === 'number' ? data.maxStreak : 0;
+
+    const expected = 1 / (1 + 10 ** ((cpuVirtualRating - ratingBefore) / 400));
+    const actualScore = outcome === 'win' ? 1 : outcome === 'draw' ? 0.5 : 0;
+    const rawDelta = Math.round(ELO_K_FACTOR * (actualScore - expected));
+    const ratingAfter = Math.max(100, ratingBefore + rawDelta);
+    const ratingDelta = ratingAfter - ratingBefore;
+
+    const nextWins = outcome === 'win' ? prevWins + 1 : prevWins;
+    const nextLosses = outcome === 'lose' ? prevLosses + 1 : prevLosses;
+    const nextDraws = outcome === 'draw' ? prevDraws + 1 : prevDraws;
+    const nextStreak =
+      outcome === 'win' ? prevStreak + 1 : outcome === 'lose' ? 0 : prevStreak;
+    const nextMaxStreak = Math.max(prevMaxStreak, nextStreak);
+
+    tx.update(userRef, {
+      rating: ratingAfter,
+      wins: nextWins,
+      losses: nextLosses,
+      draws: nextDraws,
+      currentStreak: nextStreak,
+      maxStreak: nextMaxStreak,
+      updatedAt: Date.now(),
+    });
+
+    return {
+      ratingBefore,
+      ratingDelta,
+      ratingAfter,
+      currentStreak: nextStreak,
+    };
+  });
 }
 
 export function calculateWinRatePercent(wins: number, losses: number): number {
