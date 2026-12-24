@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CPU_FIXED_TAP_INTERVAL_MS } from '../gameConfig';
 import {
   calculateAverageCorrectBuzzChar,
   createCpuRoundPlan,
@@ -15,7 +16,7 @@ describe('pveEngine', () => {
     expect(chars.slice(0, endIdx).join('').endsWith(q.triggerWord)).toBe(true);
   });
 
-  it('CPUレベル（教授 < 研修医 < 医学生）に応じて反応位置・全文後ディレイ・入力速度に大きな差がつく', () => {
+  it('CPUレベル（教授 < 研修医 < 医学生）で押下タイミングに大きな差がつき、入力速度は研修医基準で固定される', () => {
     const q = SAMPLE_FALLBACK_QUESTIONS[0];
     const totalChars = Array.from(q.question).length;
     const professor = createCpuRoundPlan(q, 'fast', () => 0.5);
@@ -33,8 +34,10 @@ describe('pveEngine', () => {
     expect(professor.postFullTextDelayMs).toBe(0);
     expect(student.postFullTextDelayMs).toBeGreaterThan(resident.postFullTextDelayMs);
 
-    expect(professor.tapIntervalMs).toBeLessThan(resident.tapIntervalMs);
-    expect(resident.tapIntervalMs).toBeLessThan(student.tapIntervalMs);
+    expect(professor.tapIntervalMs).toBe(CPU_FIXED_TAP_INTERVAL_MS);
+    expect(resident.tapIntervalMs).toBe(CPU_FIXED_TAP_INTERVAL_MS);
+    expect(student.tapIntervalMs).toBe(CPU_FIXED_TAP_INTERVAL_MS);
+
     expect(professor.resumeDelayMs).toBeLessThan(resident.resumeDelayMs);
     expect(resident.resumeDelayMs).toBeLessThan(student.resumeDelayMs);
   });
