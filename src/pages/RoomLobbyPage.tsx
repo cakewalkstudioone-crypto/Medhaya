@@ -540,36 +540,45 @@ export const RoomLobbyPage: React.FC = () => {
         </div>
         <ul className="mt-2.5 grid max-h-56 grid-cols-2 gap-2 overflow-y-auto pr-0.5">
           {playerList.map((p) => (
-            <li
-              key={p.uid}
-              className={`flex items-center gap-2 rounded-xl border p-2 ${
-                p.isMe ? 'border-emerald-300 bg-emerald-50/60' : 'border-slate-200 bg-slate-50'
-              }`}
-            >
-              <PresetAvatar iconId={p.iconId} size={32} />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-xs font-black text-slate-800">{p.nickname}</p>
-                <div className="mt-0.5 flex items-center gap-1">
-                  {p.isHost ? (
-                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-black text-amber-800">
-                      ホスト
-                    </span>
-                  ) : p.ready ? (
-                    <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-black text-emerald-700">
-                      準備OK
-                    </span>
-                  ) : (
-                    <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-bold text-slate-600">
-                      待機中
-                    </span>
-                  )}
-                  {!p.online && (
-                    <span className="rounded bg-rose-100 px-1 py-0.5 text-[9px] font-bold text-rose-600">
-                      切断
-                    </span>
-                  )}
+            <li key={p.uid}>
+              <button
+                type="button"
+                disabled={p.isMe}
+                onClick={() => {
+                  if (!p.isMe) navigate(`/user/${p.uid}`);
+                }}
+                className={`quiz-tap flex w-full items-center gap-2 rounded-xl border p-2 text-left transition ${
+                  p.isMe
+                    ? 'border-emerald-300 bg-emerald-50/60'
+                    : 'border-slate-200 bg-slate-50 active:bg-slate-100'
+                }`}
+              >
+                <PresetAvatar iconId={p.iconId} size={32} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-xs font-black text-slate-800">{p.nickname}</p>
+                  <div className="mt-0.5 flex items-center gap-1">
+                    {p.isHost ? (
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-black text-amber-800">
+                        ホスト
+                      </span>
+                    ) : p.ready ? (
+                      <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-black text-emerald-700">
+                        準備OK
+                      </span>
+                    ) : (
+                      <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-bold text-slate-600">
+                        待機中
+                      </span>
+                    )}
+                    {!p.online && (
+                      <span className="rounded bg-rose-100 px-1 py-0.5 text-[9px] font-bold text-rose-600">
+                        切断
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
+                {!p.isMe && <span className="text-xs font-bold text-slate-400">›</span>}
+              </button>
             </li>
           ))}
         </ul>
