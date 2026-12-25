@@ -20,14 +20,17 @@ import {
   CORRECT_SCORE,
   CPU_SPEED_LIST,
   CPU_SPEED_PROFILES,
+  DEFAULT_MAX_MISTAKES,
+  DEFAULT_WIN_SCORE,
   MATCH_START_COUNTDOWN_MS,
-  MAX_CUSTOM_QUESTIONS,
-  MIN_CUSTOM_QUESTIONS,
+  MAX_MAX_MISTAKES,
+  MAX_MISTAKES_PRESETS,
+  MAX_WIN_SCORE,
+  MIN_WIN_SCORE,
   PENALTY_SCORE,
-  PVE_DEFAULT_QUESTIONS,
-  PVE_QUESTION_COUNTS,
   QUESTION_CHAR_INTERVAL_MS,
   WAIT_AFTER_FULL_TEXT_MS,
+  WIN_SCORE_PRESETS,
 } from '../lib/gameConfig';
 import { recordMistake } from '../lib/mistakes';
 import { evaluateGodBuzz, evaluatePanelInput } from '../lib/panelGenerator';
@@ -38,6 +41,7 @@ import {
   selectQuestionsForMatch,
   type CpuRoundPlan,
 } from '../lib/pveEngine';
+import { formatRuleLabel } from '../lib/roomService';
 import { soundManager } from '../lib/soundManager';
 import {
   applyPveRatedMatchResult,
@@ -47,7 +51,7 @@ import type { BuzzLogEntry, CpuSpeedId, Question, RoundLog } from '../types/quiz
 
 type PveStage = 'setup' | 'playing' | 'finished';
 type RoundPhase = 'countdown' | 'reading' | 'my_answering' | 'cpu_answering' | 'answer_shown';
-type QuestionCountMode = 'preset' | 'custom';
+type RuleValueMode = 'preset' | 'custom';
 
 const CPU_ICON_ID = 'brain';
 
@@ -76,6 +80,10 @@ function resolvePveOutcome(
   myUid: string,
   myScore: number,
   cpuScore: number,
+  myMistakes: number,
+  cpuMistakes: number,
+  winScore: number,
+  maxMistakes: number,
   isSuddenDeath: boolean,
   roundLogs: readonly RoundLog[],
 ): {
@@ -83,18 +91,43 @@ function resolvePveOutcome(
   headline: string;
   subHeadline?: string;
 } {
+  const myDq = maxMistakes > 0 && myMistakes >= maxMistakes;
+  const cpuDq = maxMistakes > 0 && cpuMistakes >= maxMistakes;
+
+  if (myDq && !cpuDq) {
+    return {
+      outcomeType: 'lose',
+      headline: 'LOSE...',
+      subHeadline: `${maxMistakes}回ミスにより失格となりました（間違い履歴に自動記録済み）`,
+    };
+  }
+  if (!myDq && cpuDq) {
+    return {
+      outcomeType: 'win',
+      headline: 'WIN!',
+      subHeadline: `CPUが${maxMistakes}回ミスで失格し勝利！`,
+    };
+  }
+
   if (myScore > cpuScore) {
     return {
       outcomeType: 'win',
       headline: 'WIN!',
-      subHeadline: isSuddenDeath ? 'サドンデスを制しました！' : undefined,
+      subHeadline: isSuddenDeath
+        ? 'サドンデスを制しました！'
+        : myScore >= winScore
+          ? `${winScore}pt先取を達成しました！`
+          : undefined,
     };
   }
   if (myScore < cpuScore) {
     return {
       outcomeType: 'lose',
       headline: 'LOSE...',
-      subHeadline: '間違えた問題は「間違い履歴」に自動記録されました',
+      subHeadline:
+        cpuScore >= winScore
+          ? `CPUに${winScore}ptを先取されました（間違い履歴に自動記録済み）`
+          : '間違えた問題は「間違い履歴」に自動記録されました',
     };
   }
 
@@ -128,18 +161,25 @@ export const PveGamePage: React.FC = () => {
   // セットアップ設定
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [cpuSpeed, setCpuSpeed] = useState<CpuSpeedId>('normal');
-  const [questionCountMode, setQuestionCountMode] = useState<QuestionCountMode>('preset');
-  const [presetQuestions, setPresetQuestions] = useState<number>(PVE_DEFAULT_QUESTIONS);
-  const [customCountInput, setCustomCountInput] = useState<string>('15');
+  const [winScoreMode, setWinScoreMode] = useState<RuleValueMode>('preset');
+  const [presetWinScore, setPresetWinScore] = useState<number>(DEFAULT_WIN_SCORE);
+  const [customWinScoreInput, setCustomWinScoreInput] = useState<string>('80');
+
+  const [maxMistakesMode, setMaxMistakesMode] = useState<RuleValueMode>('preset');
+  const [presetMaxMistakes, setPresetMaxMistakes] = useState<number>(DEFAULT_MAX_MISTAKES);
+  const [customMaxMistakesInput, setCustomMaxMistakesInput] = useState<string>('4');
 
   // 試合全体ステート
   const [stage, setStage] = useState<PveStage>('setup');
   const [matchQuestions, setMatchQuestions] = useState<Question[]>([]);
-  const [activeTotalQuestions, setActiveTotalQuestions] = useState<number>(PVE_DEFAULT_QUESTIONS);
+  const [activeWinScore, setActiveWinScore] = useState<number>(DEFAULT_WIN_SCORE);
+  const [activeMaxMistakes, setActiveMaxMistakes] = useState<number>(DEFAULT_MAX_MISTAKES);
   const [questionIndex, setQuestionIndex] = useState<number>(0);
   const [isSuddenDeath, setIsSuddenDeath] = useState<boolean>(false);
   const [myScore, setMyScore] = useState<number>(0);
   const [cpuScore, setCpuScore] = useState<number>(0);
+  const [myMistakes, setMyMistakes] = useState<number>(0);
+  const [cpuMistakes, setCpuMistakes] = useState<number>(0);
   const [roundLogs, setRoundLogs] = useState<RoundLog[]>([]);
   const [ratingResult, setRatingResult] = useState<PveRatingUpdateResult | null>(null);
 
@@ -172,9 +212,12 @@ export const PveGamePage: React.FC = () => {
   const cpuLockedRef = useRef<boolean>(false);
   const myScoreRef = useRef<number>(0);
   const cpuScoreRef = useRef<number>(0);
+  const myMistakesRef = useRef<number>(0);
+  const cpuMistakesRef = useRef<number>(0);
   const matchQuestionsRef = useRef<Question[]>([]);
   const questionIndexRef = useRef<number>(0);
-  const activeTotalQuestionsRef = useRef<number>(activeTotalQuestions);
+  const activeWinScoreRef = useRef<number>(activeWinScore);
+  const activeMaxMistakesRef = useRef<number>(activeMaxMistakes);
   const isSuddenDeathRef = useRef<boolean>(false);
 
   const cpuStepTimerRef = useRef<number | null>(null);
@@ -188,23 +231,38 @@ export const PveGamePage: React.FC = () => {
   cpuLockedRef.current = cpuLocked;
   myScoreRef.current = myScore;
   cpuScoreRef.current = cpuScore;
+  myMistakesRef.current = myMistakes;
+  cpuMistakesRef.current = cpuMistakes;
   matchQuestionsRef.current = matchQuestions;
   questionIndexRef.current = questionIndex;
-  activeTotalQuestionsRef.current = activeTotalQuestions;
+  activeWinScoreRef.current = activeWinScore;
+  activeMaxMistakesRef.current = activeMaxMistakes;
   isSuddenDeathRef.current = isSuddenDeath;
 
-  const parsedCustomCount = useMemo(() => {
-    const trimmed = customCountInput.trim();
+  const parsedCustomWinScore = useMemo(() => {
+    const trimmed = customWinScoreInput.trim();
     if (!/^\d+$/.test(trimmed)) return null;
     const value = Number(trimmed);
-    if (!Number.isInteger(value) || value < MIN_CUSTOM_QUESTIONS || value > MAX_CUSTOM_QUESTIONS) {
+    if (!Number.isInteger(value) || value < MIN_WIN_SCORE || value > MAX_WIN_SCORE) {
       return null;
     }
     return value;
-  }, [customCountInput]);
+  }, [customWinScoreInput]);
 
-  const requestedQuestions: number | null =
-    questionCountMode === 'preset' ? presetQuestions : parsedCustomCount;
+  const parsedCustomMaxMistakes = useMemo(() => {
+    const trimmed = customMaxMistakesInput.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const value = Number(trimmed);
+    if (!Number.isInteger(value) || value < 1 || value > MAX_MAX_MISTAKES) {
+      return null;
+    }
+    return value;
+  }, [customMaxMistakesInput]);
+
+  const requestedWinScore: number | null =
+    winScoreMode === 'preset' ? presetWinScore : parsedCustomWinScore;
+  const requestedMaxMistakes: number | null =
+    maxMistakesMode === 'preset' ? presetMaxMistakes : parsedCustomMaxMistakes;
 
   const currentQuestion: Question | null = matchQuestions[questionIndex] ?? null;
   const cpuProfile = CPU_SPEED_PROFILES[cpuSpeed];
@@ -245,6 +303,10 @@ export const PveGamePage: React.FC = () => {
       user.uid,
       myScore,
       cpuScore,
+      myMistakes,
+      cpuMistakes,
+      activeWinScore,
+      activeMaxMistakes,
       isSuddenDeath,
       roundLogs,
     );
@@ -260,7 +322,19 @@ export const PveGamePage: React.FC = () => {
       .catch((err) => {
         console.warn('[MedHaya] PvEレート集計に失敗しました:', err);
       });
-  }, [cpuProfile, cpuScore, isSuddenDeath, myScore, roundLogs, stage, user]);
+  }, [
+    activeMaxMistakes,
+    activeWinScore,
+    cpuMistakes,
+    cpuProfile,
+    cpuScore,
+    isSuddenDeath,
+    myMistakes,
+    myScore,
+    roundLogs,
+    stage,
+    user,
+  ]);
 
   const showTransientOverlay = useCallback(
     (nextOverlay: QuestionFeedbackOverlay, durationMs = 850) => {
@@ -370,6 +444,20 @@ export const PveGamePage: React.FC = () => {
     };
   }, [roundPhase, stage]);
 
+  const isMatchDecided = useCallback(() => {
+    const winTarget = activeWinScoreRef.current;
+    const mistakeLimit = activeMaxMistakesRef.current;
+    const myDq = mistakeLimit > 0 && myMistakesRef.current >= mistakeLimit;
+    const cpuDq = mistakeLimit > 0 && cpuMistakesRef.current >= mistakeLimit;
+    return (
+      isSuddenDeathRef.current ||
+      myDq ||
+      cpuDq ||
+      myScoreRef.current >= winTarget ||
+      cpuScoreRef.current >= winTarget
+    );
+  }, []);
+
   const advanceToNextQuestion = useCallback(() => {
     if (nextRoundTimerRef.current !== null) {
       window.clearTimeout(nextRoundTimerRef.current);
@@ -378,25 +466,15 @@ export const PveGamePage: React.FC = () => {
 
     const qList = matchQuestionsRef.current;
     const currentIdx = questionIndexRef.current;
-    const targetTotal = activeTotalQuestionsRef.current;
     const nextIdx = currentIdx + 1;
 
-    if (isSuddenDeathRef.current) {
-      setStage('finished');
-      return;
-    }
-
-    if (nextIdx >= targetTotal || nextIdx >= qList.length) {
-      if (myScoreRef.current === cpuScoreRef.current && nextIdx < qList.length) {
-        startRound(qList, nextIdx, true, cpuSpeed);
-        return;
-      }
+    if (isMatchDecided() || nextIdx >= qList.length) {
       setStage('finished');
       return;
     }
 
     startRound(qList, nextIdx, false, cpuSpeed);
-  }, [cpuSpeed, startRound]);
+  }, [cpuSpeed, isMatchDecided, startRound]);
 
   const finishRound = useCallback(
     (
@@ -501,7 +579,9 @@ export const PveGamePage: React.FC = () => {
 
           if (stepIdx >= plan.steps.length) {
             soundManager.play('correct');
-            setCpuScore((prev) => prev + CORRECT_SCORE);
+            const nextCpuScore = cpuScoreRef.current + CORRECT_SCORE;
+            cpuScoreRef.current = nextCpuScore;
+            setCpuScore(nextCpuScore);
             currentRoundBuzzesRef.current.push({
               uid: CPU_PLAYER_ID,
               charIndex: buzzedAtChar,
@@ -537,7 +617,14 @@ export const PveGamePage: React.FC = () => {
         } else {
           const wrongAnswer = `${builtPrefix}${step.tappedChar}`;
           soundManager.play('wrong');
-          setCpuScore((prev) => Math.max(0, prev + PENALTY_SCORE));
+          const nextCpuScore = Math.max(0, cpuScoreRef.current + PENALTY_SCORE);
+          cpuScoreRef.current = nextCpuScore;
+          setCpuScore(nextCpuScore);
+
+          const nextCpuMistakes = cpuMistakesRef.current + 1;
+          cpuMistakesRef.current = nextCpuMistakes;
+          setCpuMistakes(nextCpuMistakes);
+
           setCpuLocked(true);
           cpuLockedRef.current = true;
           currentRoundBuzzesRef.current.push({
@@ -546,9 +633,29 @@ export const PveGamePage: React.FC = () => {
             result: 'wrong',
             wrongAnswer,
           });
-          showTransientOverlay({ type: 'wrong', label: `CPU 誤答（${wrongAnswer}）` }, 800);
 
-          if (myLockedRef.current) {
+          const mistakeLimit = activeMaxMistakesRef.current;
+          const cpuDisqualified = mistakeLimit > 0 && nextCpuMistakes >= mistakeLimit;
+          const cpuLabel = CPU_SPEED_PROFILES[cpuSpeed].label;
+
+          showTransientOverlay(
+            {
+              type: 'wrong',
+              label: cpuDisqualified
+                ? `CPU ${nextCpuMistakes}ミスで失格！`
+                : `CPU 誤答（${wrongAnswer}）`,
+            },
+            850,
+          );
+
+          if (cpuDisqualified) {
+            finishRound(
+              question,
+              user?.uid ?? null,
+              `CPU（${cpuLabel}）が ${nextCpuMistakes} 回目のミスで失格！（試合終了）`,
+              false,
+            );
+          } else if (myLockedRef.current) {
             finishRound(question, null, '両者お手つき（解答権なし）', false);
           } else {
             cpuStepTimerRef.current = window.setTimeout(() => {
@@ -560,7 +667,14 @@ export const PveGamePage: React.FC = () => {
 
       cpuStepTimerRef.current = window.setTimeout(runNextCpuStep, plan.tapIntervalMs);
     },
-    [cpuSpeed, finishRound, persistMistakeSafe, resumeReadingAfterLock, showTransientOverlay],
+    [
+      cpuSpeed,
+      finishRound,
+      persistMistakeSafe,
+      resumeReadingAfterLock,
+      showTransientOverlay,
+      user?.uid,
+    ],
   );
 
   // 問題文1文字流しループ（readingフェーズ中のみ稼働）
@@ -665,13 +779,20 @@ export const PveGamePage: React.FC = () => {
     setRoundPhase('my_answering');
   }, [currentQuestion]);
 
-  // 自分の誤答・時間切れ処理（下限0pt）
+  // 自分の誤答・時間切れ処理（下限0pt＆ミス数加算・失格判定）
   const handleMyFailure = useCallback(
     (reason: 'wrong' | 'timeout', wrongAnswer: string) => {
       if (!currentQuestion || roundPhaseRef.current !== 'my_answering' || !user) return;
 
       soundManager.play('wrong');
-      setMyScore((prev) => Math.max(0, prev + PENALTY_SCORE));
+      const nextMyScore = Math.max(0, myScoreRef.current + PENALTY_SCORE);
+      myScoreRef.current = nextMyScore;
+      setMyScore(nextMyScore);
+
+      const nextMyMistakes = myMistakesRef.current + 1;
+      myMistakesRef.current = nextMyMistakes;
+      setMyMistakes(nextMyMistakes);
+
       setMyLocked(true);
       myLockedRef.current = true;
       setCharDeadlineAt(null);
@@ -689,15 +810,30 @@ export const PveGamePage: React.FC = () => {
         reason === 'wrong' ? wrongAnswer : '時間切れ',
       );
 
+      const mistakeLimit = activeMaxMistakesRef.current;
+      const myDisqualified = mistakeLimit > 0 && nextMyMistakes >= mistakeLimit;
+
       showTransientOverlay(
         {
           type: reason,
-          label: reason === 'timeout' ? '時間切れ！' : `不正解（${wrongAnswer}）`,
+          label: myDisqualified
+            ? `${nextMyMistakes}回ミスで失格！`
+            : reason === 'timeout'
+              ? '時間切れ！'
+              : `不正解（${wrongAnswer}）`,
         },
-        800,
+        850,
       );
 
-      if (cpuLockedRef.current) {
+      if (myDisqualified) {
+        const nickname = profile?.nickname ?? 'あなた';
+        finishRound(
+          currentQuestion,
+          CPU_PLAYER_ID,
+          `${nickname} が ${nextMyMistakes} 回目のミスで失格！（試合終了）`,
+          false,
+        );
+      } else if (cpuLockedRef.current) {
         finishRound(currentQuestion, null, '両者お手つき（解答権なし）', false);
       } else {
         cpuStepTimerRef.current = window.setTimeout(() => {
@@ -709,6 +845,7 @@ export const PveGamePage: React.FC = () => {
       currentQuestion,
       finishRound,
       persistMistakeSafe,
+      profile?.nickname,
       resumeReadingAfterLock,
       showTransientOverlay,
       user,
@@ -733,7 +870,9 @@ export const PveGamePage: React.FC = () => {
         soundManager.play('correct');
         setTypedPrefix(currentQuestion.answerReading);
         setCharDeadlineAt(null);
-        setMyScore((prev) => prev + CORRECT_SCORE);
+        const nextMyScore = myScoreRef.current + CORRECT_SCORE;
+        myScoreRef.current = nextMyScore;
+        setMyScore(nextMyScore);
 
         const buzzChar = currentBuzzCharRef.current;
         currentRoundBuzzesRef.current.push({
@@ -784,30 +923,58 @@ export const PveGamePage: React.FC = () => {
 
   // 試合開始（セットアップまたは再戦から呼ばれる）
   const startMatch = useCallback(() => {
-    if (requestedQuestions === null) return;
+    if (requestedWinScore === null || requestedMaxMistakes === null) return;
     soundManager.unlock();
     const categoryFilter = selectedCategory === 'ALL' ? [] : [selectedCategory];
-    const picked = selectQuestionsForMatch(questions, categoryFilter, requestedQuestions, 1);
+    const filteredCount =
+      selectedCategory === 'ALL'
+        ? questions.length
+        : questions.filter((q) => q.category === selectedCategory).length;
+    if (filteredCount === 0) return;
+
+    const picked = selectQuestionsForMatch(questions, categoryFilter, filteredCount, 0);
     if (picked.length === 0) return;
 
-    const effectiveTotal = Math.min(requestedQuestions, picked.length);
     ratingAppliedForMatchRef.current = false;
     setRatingResult(null);
     setMatchQuestions(picked);
     matchQuestionsRef.current = picked;
-    setActiveTotalQuestions(effectiveTotal);
-    activeTotalQuestionsRef.current = effectiveTotal;
+
+    setActiveWinScore(requestedWinScore);
+    activeWinScoreRef.current = requestedWinScore;
+    setActiveMaxMistakes(requestedMaxMistakes);
+    activeMaxMistakesRef.current = requestedMaxMistakes;
+
+    myScoreRef.current = 0;
+    cpuScoreRef.current = 0;
+    myMistakesRef.current = 0;
+    cpuMistakesRef.current = 0;
     setMyScore(0);
     setCpuScore(0);
+    setMyMistakes(0);
+    setCpuMistakes(0);
     setRoundLogs([]);
     setStage('playing');
     startRound(picked, 0, false, cpuSpeed);
-  }, [cpuSpeed, questions, requestedQuestions, selectedCategory, startRound]);
+  }, [
+    cpuSpeed,
+    questions,
+    requestedMaxMistakes,
+    requestedWinScore,
+    selectedCategory,
+    startRound,
+  ]);
 
-  const adjustCustomCount = (delta: number) => {
-    const base = parsedCustomCount ?? PVE_DEFAULT_QUESTIONS;
-    const next = Math.min(MAX_CUSTOM_QUESTIONS, Math.max(MIN_CUSTOM_QUESTIONS, base + delta));
-    setCustomCountInput(String(next));
+  const adjustCustomWinScore = (delta: number) => {
+    const base = parsedCustomWinScore ?? DEFAULT_WIN_SCORE;
+    const next = Math.min(MAX_WIN_SCORE, Math.max(MIN_WIN_SCORE, base + delta));
+    setCustomWinScoreInput(String(next));
+  };
+
+  const adjustCustomMaxMistakes = (delta: number) => {
+    const base = parsedCustomMaxMistakes ?? DEFAULT_MAX_MISTAKES;
+    const next = Math.min(MAX_MAX_MISTAKES, Math.max(1, base + delta));
+    setCustomMaxMistakesInput(String(next));
   };
 
   const questionsMap = useMemo(() => {
@@ -821,6 +988,7 @@ export const PveGamePage: React.FC = () => {
   if (!user || !profile) return null;
 
   const cpuName = `CPU（${cpuProfile.label}）`;
+  const activeRuleLabel = formatRuleLabel(activeWinScore, activeMaxMistakes);
 
   // ===== 1. セットアップ画面 =====
   if (stage === 'setup') {
@@ -844,7 +1012,7 @@ export const PveGamePage: React.FC = () => {
     );
 
     return (
-      <AppFrame header={header} bodyClassName="gap-4 p-4">
+      <AppFrame header={header} bodyClassName="gap-4 p-4 pb-6">
         <section className="rounded-2xl bg-white p-4 shadow-card">
           <p className="text-xs font-bold text-slate-500">出題ジャンル</p>
           <div className="mt-2 flex flex-wrap gap-1.5">
@@ -922,35 +1090,38 @@ export const PveGamePage: React.FC = () => {
           </div>
         </section>
 
+        {/* 勝利ルール（先取点＆失格ミス数） */}
         <section className="rounded-2xl bg-white p-4 shadow-card">
-          <p className="text-xs font-bold text-slate-500">出題数</p>
-          <div className="mt-2 grid grid-cols-3 gap-2">
-            {PVE_QUESTION_COUNTS.map((cnt) => {
-              const active = questionCountMode === 'preset' && presetQuestions === cnt;
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-bold text-slate-500">先取点（勝利スコア）</p>
+            <span className="text-[10px] font-bold text-slate-400">正解 +{CORRECT_SCORE}pt</span>
+          </div>
+          <div className="mt-2 grid grid-cols-4 gap-2">
+            {WIN_SCORE_PRESETS.map((scoreVal) => {
+              const active = winScoreMode === 'preset' && presetWinScore === scoreVal;
               return (
                 <button
-                  key={cnt}
+                  key={scoreVal}
                   type="button"
                   onClick={() => {
-                    setQuestionCountMode('preset');
-                    setPresetQuestions(cnt);
+                    setWinScoreMode('preset');
+                    setPresetWinScore(scoreVal);
                   }}
-                  className={`quiz-tap rounded-xl border-2 py-2.5 text-sm font-black tabular-nums transition ${
+                  className={`quiz-tap rounded-xl border-2 py-2.5 text-xs font-black tabular-nums transition ${
                     active
                       ? 'border-brand-500 bg-brand-50 text-brand-700'
                       : 'border-slate-200 bg-slate-50 text-slate-600'
                   }`}
                 >
-                  {cnt} 問
+                  {scoreVal}pt
                 </button>
               );
             })}
-
             <button
               type="button"
-              onClick={() => setQuestionCountMode('custom')}
-              className={`quiz-tap rounded-xl border-2 py-2.5 text-sm font-black transition ${
-                questionCountMode === 'custom'
+              onClick={() => setWinScoreMode('custom')}
+              className={`quiz-tap rounded-xl border-2 py-2.5 text-xs font-black transition ${
+                winScoreMode === 'custom'
                   ? 'border-brand-500 bg-brand-50 text-brand-700'
                   : 'border-slate-200 bg-slate-50 text-slate-600'
               }`}
@@ -959,81 +1130,155 @@ export const PveGamePage: React.FC = () => {
             </button>
           </div>
 
-          {questionCountMode === 'custom' && (
-            <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+          {winScoreMode === 'custom' && (
+            <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
               <div className="flex items-center justify-between gap-2">
                 <label
-                  htmlFor="pve-custom-count"
+                  htmlFor="pve-custom-win-score"
                   className="text-xs font-bold text-slate-600"
                 >
-                  問題数（{MIN_CUSTOM_QUESTIONS}〜{MAX_CUSTOM_QUESTIONS}）
+                  先取点（{MIN_WIN_SCORE}〜{MAX_WIN_SCORE}pt）
                 </label>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    aria-label="問題数を1減らす"
-                    onClick={() => adjustCustomCount(-1)}
+                    aria-label="先取点を10減らす"
+                    onClick={() => adjustCustomWinScore(-10)}
+                    className="quiz-tap flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-sm font-black text-slate-700 active:bg-slate-100"
+                  >
+                    −10
+                  </button>
+                  <input
+                    id="pve-custom-win-score"
+                    type="number"
+                    inputMode="numeric"
+                    min={MIN_WIN_SCORE}
+                    max={MAX_WIN_SCORE}
+                    step={10}
+                    value={customWinScoreInput}
+                    onChange={(e) => setCustomWinScoreInput(e.target.value)}
+                    className="w-16 rounded-lg border border-slate-300 bg-white py-1.5 text-center text-sm font-black text-slate-800 tabular-nums focus:border-brand-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    aria-label="先取点を10増やす"
+                    onClick={() => adjustCustomWinScore(10)}
+                    className="quiz-tap flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-sm font-black text-slate-700 active:bg-slate-100"
+                  >
+                    +10
+                  </button>
+                </div>
+              </div>
+              {parsedCustomWinScore === null && (
+                <p className="mt-1.5 text-[11px] font-bold text-rose-600">
+                  {MIN_WIN_SCORE}〜{MAX_WIN_SCORE} の半角数字を入力してください。
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* 失格ミス数 */}
+          <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3.5">
+            <p className="text-xs font-bold text-slate-500">失格ミス数</p>
+            <span className="text-[10px] font-bold text-slate-400">誤答・時間切れで加算</span>
+          </div>
+          <div className="mt-2 grid grid-cols-4 gap-2">
+            {MAX_MISTAKES_PRESETS.map((limitVal) => {
+              const active = maxMistakesMode === 'preset' && presetMaxMistakes === limitVal;
+              return (
+                <button
+                  key={limitVal}
+                  type="button"
+                  onClick={() => {
+                    setMaxMistakesMode('preset');
+                    setPresetMaxMistakes(limitVal);
+                  }}
+                  className={`quiz-tap rounded-xl border-2 py-2.5 text-xs font-black tabular-nums transition ${
+                    active
+                      ? 'border-rose-500 bg-rose-50 text-rose-700'
+                      : 'border-slate-200 bg-slate-50 text-slate-600'
+                  }`}
+                >
+                  {limitVal === 0 ? 'なし' : `${limitVal}ミス`}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setMaxMistakesMode('custom')}
+              className={`quiz-tap rounded-xl border-2 py-2.5 text-xs font-black transition ${
+                maxMistakesMode === 'custom'
+                  ? 'border-rose-500 bg-rose-50 text-rose-700'
+                  : 'border-slate-200 bg-slate-50 text-slate-600'
+              }`}
+            >
+              任意
+            </button>
+          </div>
+
+          {maxMistakesMode === 'custom' && (
+            <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="pve-custom-max-mistakes"
+                  className="text-xs font-bold text-slate-600"
+                >
+                  失格ミス数（1〜{MAX_MAX_MISTAKES}回）
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-label="失格ミス数を1減らす"
+                    onClick={() => adjustCustomMaxMistakes(-1)}
                     className="quiz-tap flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-base font-black text-slate-700 active:bg-slate-100"
                   >
                     −
                   </button>
                   <input
-                    id="pve-custom-count"
+                    id="pve-custom-max-mistakes"
                     type="number"
                     inputMode="numeric"
-                    min={MIN_CUSTOM_QUESTIONS}
-                    max={MAX_CUSTOM_QUESTIONS}
-                    value={customCountInput}
-                    onChange={(e) => setCustomCountInput(e.target.value)}
+                    min={1}
+                    max={MAX_MAX_MISTAKES}
+                    value={customMaxMistakesInput}
+                    onChange={(e) => setCustomMaxMistakesInput(e.target.value)}
                     className="w-16 rounded-lg border border-slate-300 bg-white py-1.5 text-center text-sm font-black text-slate-800 tabular-nums focus:border-brand-500 focus:outline-none"
                   />
                   <button
                     type="button"
-                    aria-label="問題数を1増やす"
-                    onClick={() => adjustCustomCount(1)}
+                    aria-label="失格ミス数を1増やす"
+                    onClick={() => adjustCustomMaxMistakes(1)}
                     className="quiz-tap flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-base font-black text-slate-700 active:bg-slate-100"
                   >
                     ＋
                   </button>
                 </div>
               </div>
-
-              {filteredCount > 0 && (
-                <div className="mt-2 flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setCustomCountInput(
-                        String(Math.min(MAX_CUSTOM_QUESTIONS, filteredCount)),
-                      )
-                    }
-                    className="quiz-tap rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-brand-700 ring-1 ring-brand-200 active:bg-brand-50"
-                  >
-                    このジャンル全問（{Math.min(MAX_CUSTOM_QUESTIONS, filteredCount)}問）をセット
-                  </button>
-                </div>
-              )}
-
-              {parsedCustomCount === null && (
+              {parsedCustomMaxMistakes === null && (
                 <p className="mt-1.5 text-[11px] font-bold text-rose-600">
-                  {MIN_CUSTOM_QUESTIONS}〜{MAX_CUSTOM_QUESTIONS} の半角数字を入力してください。
+                  1〜{MAX_MAX_MISTAKES} の半角数字を入力してください。
                 </p>
               )}
             </div>
           )}
 
-          {requestedQuestions !== null &&
+          {requestedWinScore !== null &&
             filteredCount > 0 &&
-            filteredCount < requestedQuestions && (
-              <p className="mt-2 text-[11px] font-medium text-amber-700">
-                ※ 選択ジャンルの収録数は {filteredCount} 問のため、最大 {filteredCount} 問での出題になります。
+            filteredCount * CORRECT_SCORE < requestedWinScore && (
+              <p className="mt-2.5 text-[11px] font-medium text-amber-700">
+                ※ 選択ジャンルの収録数は {filteredCount} 問のため、全問消化時点のスコアで決着します。
               </p>
             )}
         </section>
 
         <button
           type="button"
-          disabled={questionsLoading || filteredCount === 0 || requestedQuestions === null}
+          disabled={
+            questionsLoading ||
+            filteredCount === 0 ||
+            requestedWinScore === null ||
+            requestedMaxMistakes === null
+          }
           onClick={startMatch}
           className="quiz-tap mt-auto rounded-2xl bg-amber-400 py-4 text-lg font-black text-amber-950 shadow-buzzer transition active:translate-y-0.5 disabled:opacity-50"
         >
@@ -1049,6 +1294,10 @@ export const PveGamePage: React.FC = () => {
       user.uid,
       myScore,
       cpuScore,
+      myMistakes,
+      cpuMistakes,
+      activeWinScore,
+      activeMaxMistakes,
       isSuddenDeath,
       roundLogs,
     );
@@ -1065,7 +1314,7 @@ export const PveGamePage: React.FC = () => {
     return (
       <AppFrame header={header}>
         <ResultSummary
-          modeLabel={`ひとりで練習・${cpuName}${cpuProfile.rated ? `（R${cpuProfile.virtualRating}）` : ''}`}
+          modeLabel={`ひとりで練習・${cpuName}・${activeRuleLabel}${cpuProfile.rated ? `（R${cpuProfile.virtualRating}）` : ''}`}
           headline={resolved.headline}
           subHeadline={resolved.subHeadline}
           outcomeType={resolved.outcomeType}
@@ -1099,7 +1348,10 @@ export const PveGamePage: React.FC = () => {
     );
   }
 
-  // ===== 3. 対戦画面（ナビバー非表示） =====
+  // ===== 3. 対戦画面（1画面固定・スクロール不要） =====
+  const myDisqualified = activeMaxMistakes > 0 && myMistakes >= activeMaxMistakes;
+  const cpuDisqualified = activeMaxMistakes > 0 && cpuMistakes >= activeMaxMistakes;
+
   const displayPlayers: DisplayPlayer[] = [
     {
       uid: user.uid,
@@ -1107,6 +1359,9 @@ export const PveGamePage: React.FC = () => {
       iconId: profile.iconId,
       score: myScore,
       rating: cpuProfile.rated ? profile.rating : undefined,
+      mistakes: myMistakes,
+      maxMistakes: activeMaxMistakes,
+      isDisqualified: myDisqualified,
       isMe: true,
       isBuzzed: roundPhase === 'my_answering',
       isLocked: myLocked,
@@ -1117,6 +1372,9 @@ export const PveGamePage: React.FC = () => {
       iconId: CPU_ICON_ID,
       score: cpuScore,
       rating: cpuProfile.rated ? cpuProfile.virtualRating : undefined,
+      mistakes: cpuMistakes,
+      maxMistakes: activeMaxMistakes,
+      isDisqualified: cpuDisqualified,
       isCpu: true,
       isBuzzed: roundPhase === 'cpu_answering',
       isLocked: cpuLocked,
@@ -1133,17 +1391,20 @@ export const PveGamePage: React.FC = () => {
         ? 'other_answering'
         : roundPhase === 'answer_shown'
           ? 'answer_shown'
-          : myLocked
+          : myLocked || myDisqualified
             ? 'locked'
             : 'ready';
 
   const isLastRound =
     isSuddenDeath ||
-    (questionIndex + 1 >= activeTotalQuestions &&
-      (myScore !== cpuScore || questionIndex + 1 >= matchQuestions.length));
+    myDisqualified ||
+    cpuDisqualified ||
+    myScore >= activeWinScore ||
+    cpuScore >= activeWinScore ||
+    questionIndex + 1 >= matchQuestions.length;
 
   const header = (
-    <header className="flex items-center justify-between bg-brand-600 px-3 py-2 text-white">
+    <header className="flex shrink-0 items-center justify-between bg-brand-600 px-3 py-2 text-white">
       <button
         type="button"
         onClick={() => {
@@ -1155,23 +1416,23 @@ export const PveGamePage: React.FC = () => {
       >
         終了
       </button>
-      <span className="text-xs font-black tracking-wide">
-        {cpuProfile.rated ? `ひとりで対戦（${cpuProfile.label}・レート戦）` : 'ひとりで練習（医学生）'}
+      <span className="truncate px-2 text-xs font-black tracking-wide">
+        {cpuProfile.rated ? `ひとりで対戦（${cpuProfile.label}）` : 'ひとりで練習（医学生）'}
       </span>
       <MuteToggleButton className="h-8 w-8 bg-white/15 text-white active:bg-white/25" />
     </header>
   );
 
   return (
-    <AppFrame header={header} bodyClassName="h-[calc(100dvh-48px)] justify-between overflow-hidden">
+    <AppFrame header={header} lockViewport bodyClassName="justify-between overflow-hidden">
       <PlayerBar players={displayPlayers} mode="1v1" />
 
-      <div className="relative flex min-h-0 flex-1 flex-col px-3 py-2.5">
+      <div className="relative flex min-h-0 flex-1 flex-col px-3 py-2">
         {currentQuestion && (
           <QuestionCard
             question={currentQuestion}
-            questionNumber={Math.min(questionIndex + 1, activeTotalQuestions)}
-            totalQuestions={activeTotalQuestions}
+            questionNumber={questionIndex + 1}
+            ruleLabel={activeRuleLabel}
             isSuddenDeath={isSuddenDeath}
             visibleCharCount={visibleCharCount}
             isPausedByBuzz={roundPhase === 'my_answering' || roundPhase === 'cpu_answering'}
@@ -1183,19 +1444,19 @@ export const PveGamePage: React.FC = () => {
         )}
 
         {isCountingDown && (
-          <div className="pointer-events-none absolute inset-3 flex flex-col items-center justify-center rounded-2xl bg-slate-900/75 text-white backdrop-blur-[2px]">
+          <div className="pointer-events-none absolute inset-2 flex flex-col items-center justify-center rounded-2xl bg-slate-900/75 text-white backdrop-blur-[2px]">
             <p className="text-xs font-bold tracking-widest text-amber-300">READY...</p>
             <p className="mt-1 text-7xl font-black tabular-nums drop-shadow">
               {startCountdownSec}
             </p>
             <p className="mt-2 text-xs font-bold text-slate-200">
-              第1問がまもなく始まります
+              {activeRuleLabel}・第1問スタート！
             </p>
           </div>
         )}
       </div>
 
-      <div className="px-3 pb-3.5">
+      <div className="shrink-0 px-3 pb-2.5">
         {currentQuestion && (
           <BuzzerAndPanel
             mode={buzzerMode}
