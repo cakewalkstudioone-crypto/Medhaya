@@ -6,8 +6,10 @@ import { useAuth } from '../hooks/useAuth';
 import { useQuestions } from '../hooks/useQuestions';
 import { useServerTimeOffset } from '../hooks/useServerTimeOffset';
 import {
+  CPU_SPEED_PROFILES,
   MATCHMAKING_ANY_RATING_AFTER_MS,
   MATCHMAKING_TIMEOUT_MS,
+  ONE_V_ONE_MAX_MISTAKES,
   ONE_V_ONE_MAX_QUESTIONS,
   ONE_V_ONE_WIN_SCORE,
 } from '../lib/gameConfig';
@@ -20,7 +22,7 @@ import {
 } from '../lib/matchmakingService';
 import { soundManager } from '../lib/soundManager';
 
-type MatchStatus = 'searching' | 'matched' | 'timeout' | 'error';
+type MatchStatus = 'searching' | 'matched' | 'fallback_pve' | 'error';
 
 export const MatchmakingPage: React.FC = () => {
   const { user, profile } = useAuth();
@@ -34,15 +36,24 @@ export const MatchmakingPage: React.FC = () => {
   const [attemptCount, setAttemptCount] = useState<number>(0);
 
   const matchedRef = useRef<boolean>(false);
+  const fallbackTriggeredRef = useRef<boolean>(false);
   const pairingBusyRef = useRef<boolean>(false);
   const selfClaimingRoomIdRef = useRef<string | null>(null);
   const searchStartedAtRef = useRef<number>(Date.now());
+  const navTimerRef = useRef<number | null>(null);
   const questionsRef = useRef(questions);
   questionsRef.current = questions;
 
+  const clearNavTimer = useCallback(() => {
+    if (navTimerRef.current !== null) {
+      window.clearTimeout(navTimerRef.current);
+      navTimerRef.current = null;
+    }
+  }, []);
+
   const finalizeMatchAndNavigate = useCallback(
     (roomId: string) => {
-      if (matchedRef.current) return;
+      if (matchedRef.current || fallbackTriggeredRef.current) return;
       matchedRef.current = true;
       selfClaimingRoomIdRef.current = null;
       setStatus('matched');
@@ -53,12 +64,41 @@ export const MatchmakingPage: React.FC = () => {
         void leaveMatchmakingQueue(user.uid).catch(() => undefined);
       }
 
-      window.setTimeout(() => {
+      clearNavTimer();
+      navTimerRef.current = window.setTimeout(() => {
+        navTimerRef.current = null;
         navigate(`/game/${roomId}`, { replace: true });
       }, 550);
     },
-    [navigate, user],
+    [clearNavTimer, navigate, user],
   );
+
+  const triggerPveFallback = useCallback(() => {
+    if (matchedRef.current || fallbackTriggeredRef.current) return;
+    fallbackTriggeredRef.current = true;
+    selfClaimingRoomIdRef.current = null;
+    setStatus('fallback_pve');
+    soundManager.play('matchFound');
+
+    if (user) {
+      void leaveMatchmakingQueue(user.uid).catch(() => undefined);
+    }
+
+    clearNavTimer();
+    navTimerRef.current = window.setTimeout(() => {
+      navTimerRef.current = null;
+      navigate('/pve', {
+        replace: true,
+        state: {
+          autoStartFromMatchmaking: true,
+          cpuSpeed: 'normal',
+          winScore: ONE_V_ONE_WIN_SCORE,
+          maxMistakes: ONE_V_ONE_MAX_MISTAKES,
+          category: 'ALL',
+        },
+      });
+    }, 900);
+  }, [clearNavTimer, navigate, user]);
 
   useEffect(() => {
     if (!user || !profile || questionsLoading) return;
@@ -66,8 +106,10 @@ export const MatchmakingPage: React.FC = () => {
 
     let cancelled = false;
     matchedRef.current = false;
+    fallbackTriggeredRef.current = false;
     pairingBusyRef.current = false;
     selfClaimingRoomIdRef.current = null;
+    clearNavTimer();
     searchStartedAtRef.current = Date.now();
     setStatus('searching');
     setElapsedMs(0);
@@ -100,12 +142,18 @@ export const MatchmakingPage: React.FC = () => {
     };
 
     const runSearchStep = async () => {
-      if (cancelled || matchedRef.current || pairingBusyRef.current) return;
+      if (
+        cancelled ||
+        matchedRef.current ||
+        fallbackTriggeredRef.current ||
+        pairingBusyRef.current
+      ) {
+        return;
+      }
       const elapsed = Date.now() - searchStartedAtRef.current;
       if (elapsed >= MATCHMAKING_TIMEOUT_MS) {
         cleanup();
-        setStatus('timeout');
-        void leaveMatchmakingQueue(user.uid).catch(() => undefined);
+        triggerPveFallback();
         return;
       }
 
@@ -132,6 +180,15 @@ export const MatchmakingPage: React.FC = () => {
         if (!matchedRef.current) {
           selfClaimingRoomIdRef.current = null;
         }
+        if (
+          !cancelled &&
+          !matchedRef.current &&
+          !fallbackTriggeredRef.current &&
+          Date.now() - searchStartedAtRef.current >= MATCHMAKING_TIMEOUT_MS
+        ) {
+          cleanup();
+          triggerPveFallback();
+        }
       }
     };
 
@@ -143,7 +200,7 @@ export const MatchmakingPage: React.FC = () => {
         }
 
         unsubscribeOwn = subscribeOwnMatchmakingEntry(user.uid, (entry) => {
-          if (cancelled || matchedRef.current) return;
+          if (cancelled || matchedRef.current || fallbackTriggeredRef.current) return;
           if (entry?.status === 'matched' && entry.roomId) {
             // 自分がペアリング処理中に一時ロックした roomId では早飛びしない
             if (entry.roomId === selfClaimingRoomIdRef.current) return;
@@ -153,13 +210,12 @@ export const MatchmakingPage: React.FC = () => {
         });
 
         tickTimer = window.setInterval(() => {
-          if (cancelled || matchedRef.current) return;
+          if (cancelled || matchedRef.current || fallbackTriggeredRef.current) return;
           const elapsed = Date.now() - searchStartedAtRef.current;
           setElapsedMs(elapsed);
-          if (elapsed >= MATCHMAKING_TIMEOUT_MS) {
+          if (elapsed >= MATCHMAKING_TIMEOUT_MS && !pairingBusyRef.current) {
             cleanup();
-            setStatus('timeout');
-            void leaveMatchmakingQueue(user.uid).catch(() => undefined);
+            triggerPveFallback();
           }
         }, 250);
 
@@ -178,15 +234,26 @@ export const MatchmakingPage: React.FC = () => {
     return () => {
       cancelled = true;
       cleanup();
+      clearNavTimer();
       selfClaimingRoomIdRef.current = null;
-      if (!matchedRef.current) {
+      if (!matchedRef.current && !fallbackTriggeredRef.current) {
         void leaveMatchmakingQueue(user.uid).catch(() => undefined);
       }
     };
-  }, [attemptCount, finalizeMatchAndNavigate, getServerNow, profile, questionsLoading, user]);
+  }, [
+    attemptCount,
+    clearNavTimer,
+    finalizeMatchAndNavigate,
+    getServerNow,
+    profile,
+    questionsLoading,
+    triggerPveFallback,
+    user,
+  ]);
 
   const handleCancel = () => {
-    if (user && !matchedRef.current) {
+    clearNavTimer();
+    if (user && !matchedRef.current && !fallbackTriggeredRef.current) {
       void leaveMatchmakingQueue(user.uid).catch(() => undefined);
     }
     navigate('/');
@@ -210,6 +277,11 @@ export const MatchmakingPage: React.FC = () => {
     0,
     Math.ceil((MATCHMAKING_ANY_RATING_AFTER_MS - elapsedMs) / 1000),
   );
+  const remainingToPveSec = Math.max(
+    0,
+    Math.ceil((MATCHMAKING_TIMEOUT_MS - elapsedMs) / 1000),
+  );
+  const residentCpu = CPU_SPEED_PROFILES.normal;
 
   const header = (
     <header className="sticky top-0 z-10 flex items-center justify-between bg-brand-600 px-4 py-3 text-white shadow-sm">
@@ -246,8 +318,8 @@ export const MatchmakingPage: React.FC = () => {
                 <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
                 全レート帯から検索中（レート無視）
               </span>
-              <p className="text-[11px] font-medium text-slate-400">
-                待機中のプレイヤーが見つかれば即マッチします
+              <p className="text-[11px] font-medium text-slate-400 tabular-nums">
+                あと {remainingToPveSec} 秒で CPU（{residentCpu.label}・レート戦）と自動対戦
               </p>
             </div>
           ) : (
@@ -287,39 +359,15 @@ export const MatchmakingPage: React.FC = () => {
         </section>
       )}
 
-      {status === 'timeout' && (
-        <section className="rounded-2xl bg-white px-5 py-8 shadow-card">
-          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-slate-100 text-2xl font-black text-slate-400">
-            ?
-          </div>
-          <h2 className="mt-4 text-lg font-black text-slate-800">相手が見つかりませんでした</h2>
-          <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
-            全レート帯で検索しましたが待機中の相手がいませんでした。再検索するか、PvEで練習できます。
+      {status === 'fallback_pve' && (
+        <section className="rounded-2xl bg-amber-500 px-5 py-10 text-amber-950 shadow-card">
+          <p className="text-xs font-black tracking-wider text-amber-900">CPU MATCH</p>
+          <h2 className="mt-2 text-xl font-black">
+            CPU（{residentCpu.label}）と対戦を開始します
+          </h2>
+          <p className="mt-2 text-xs font-bold text-amber-900">
+            想定 R{residentCpu.virtualRating}・レート変動あり（まもなく開始...）
           </p>
-
-          <div className="mt-6 flex flex-col gap-2.5">
-            <button
-              type="button"
-              onClick={handleRetry}
-              className="quiz-tap w-full rounded-xl bg-brand-600 py-3.5 text-sm font-black text-white shadow-sm active:bg-brand-700"
-            >
-              もう一度探す
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/pve')}
-              className="quiz-tap w-full rounded-xl border-2 border-amber-300 bg-amber-50 py-3.5 text-sm font-black text-amber-950 active:bg-amber-100"
-            >
-              ひとりで練習（PvE）で遊ぶ
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/')}
-              className="quiz-tap py-2 text-xs font-bold text-slate-500"
-            >
-              ホームへ戻る
-            </button>
-          </div>
         </section>
       )}
 
