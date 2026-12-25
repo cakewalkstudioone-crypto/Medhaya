@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { PresetAvatar } from '../components/icons/PresetIcons';
 import { AppFrame, MuteToggleButton } from '../components/layout/AppFrame';
@@ -6,6 +6,10 @@ import { useAuth } from '../hooks/useAuth';
 import { useQuestions } from '../hooks/useQuestions';
 import { useRoom, useRoomPresence } from '../hooks/useRoom';
 import { copyTextToClipboard } from '../lib/csvFormatter';
+import {
+  fetchFollowSummary,
+  fetchPublicProfilesByUids,
+} from '../lib/followService';
 import {
   CORRECT_SCORE,
   DEFAULT_MAX_MISTAKES,
@@ -18,6 +22,12 @@ import {
   MIN_WIN_SCORE,
   WIN_SCORE_PRESETS,
 } from '../lib/gameConfig';
+import {
+  INVITE_TTL_MS,
+  sendFriendRoomInvites,
+  subscribePresencesByUids,
+  type PresenceRecord,
+} from '../lib/presenceService';
 import {
   buildInviteUrl,
   createMultiRoom,
@@ -32,6 +42,7 @@ import {
   updateMultiRoomSettings,
 } from '../lib/roomService';
 import { soundManager } from '../lib/soundManager';
+import type { PublicUserProfile } from '../types/quiz';
 
 function isPresetWinScore(score: number): boolean {
   return (WIN_SCORE_PRESETS as readonly number[]).includes(score);
@@ -63,6 +74,19 @@ export const RoomLobbyPage: React.FC = () => {
   const [copyMessage, setCopyMessage] = useState<string | null>(null);
   const [starting, setStarting] = useState<boolean>(false);
 
+  // オンラインのフォロー中プレイヤーへの複数人招待ステート
+  const [followProfiles, setFollowProfiles] = useState<PublicUserProfile[]>([]);
+  const [loadingFollows, setLoadingFollows] = useState<boolean>(false);
+  const [presenceMap, setPresenceMap] = useState<Record<string, PresenceRecord>>({});
+  const [selectedInviteUids, setSelectedInviteUids] = useState<string[]>([]);
+  const [invitedUids, setInvitedUids] = useState<Set<string>>(() => new Set());
+  const [sendingRoomInvites, setSendingRoomInvites] = useState<boolean>(false);
+  const [inviteNotice, setInviteNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const inviteTimersRef = useRef<number[]>([]);
+
   // 任意ルールUIステート（先取点・失格ミス数）
   const [showCustomWinScore, setShowCustomWinScore] = useState<boolean>(false);
   const [customWinScoreInput, setCustomWinScoreInput] = useState<string>('80');
@@ -72,6 +96,63 @@ export const RoomLobbyPage: React.FC = () => {
   const isMeInRoom = Boolean(room && user && room.players[user.uid]);
 
   useRoomPresence(validRoomId, user?.uid, Boolean(validRoomId && isMeInRoom));
+
+  // ルーム切替時に招待ステート・タイマーを初期化
+  useEffect(() => {
+    setSelectedInviteUids([]);
+    setInvitedUids(new Set());
+    setInviteNotice(null);
+    for (const id of inviteTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    inviteTimersRef.current = [];
+  }, [validRoomId]);
+
+  useEffect(() => {
+    return () => {
+      for (const id of inviteTimersRef.current) {
+        window.clearTimeout(id);
+      }
+      inviteTimersRef.current = [];
+    };
+  }, []);
+
+  // フォロー中のプロフィール一覧を取得
+  useEffect(() => {
+    if (!user || !validRoomId) {
+      setFollowProfiles([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingFollows(true);
+    void fetchFollowSummary(user.uid)
+      .then((summary) => fetchPublicProfilesByUids(summary.followingUids))
+      .then((profiles) => {
+        if (!cancelled) setFollowProfiles(profiles);
+      })
+      .catch((err) => {
+        console.warn('[MedHaya] フォロー中リスト取得エラー:', err);
+        if (!cancelled) setFollowProfiles([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingFollows(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, validRoomId]);
+
+  // フォロー中のオンライン状態をリアルタイム購読
+  useEffect(() => {
+    if (!validRoomId || followProfiles.length === 0) {
+      setPresenceMap({});
+      return;
+    }
+    return subscribePresencesByUids(
+      followProfiles.map((p) => p.uid),
+      setPresenceMap,
+    );
+  }, [followProfiles, validRoomId]);
 
   // ルームの先取点・失格ミス数がプリセット以外の値なら任意入力欄へ同期
   useEffect(() => {
@@ -156,6 +237,110 @@ export const RoomLobbyPage: React.FC = () => {
     }
     return value;
   }, [customMaxMistakesInput]);
+
+  const onlineFollowing = useMemo(
+    () =>
+      followProfiles.filter(
+        (u) =>
+          u.uid !== user?.uid &&
+          presenceMap[u.uid]?.state === 'online' &&
+          !room?.players[u.uid],
+      ),
+    [followProfiles, presenceMap, room?.players, user?.uid],
+  );
+
+  const selectableInviteUids = useMemo(
+    () => onlineFollowing.filter((u) => !invitedUids.has(u.uid)).map((u) => u.uid),
+    [invitedUids, onlineFollowing],
+  );
+
+  const activeSelectedInviteUids = useMemo(
+    () => selectedInviteUids.filter((uid) => selectableInviteUids.includes(uid)),
+    [selectableInviteUids, selectedInviteUids],
+  );
+
+  const toggleInviteTarget = (uid: string) => {
+    setSelectedInviteUids((prev) =>
+      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid],
+    );
+  };
+
+  const handleToggleSelectAllInvites = () => {
+    const allSelected =
+      selectableInviteUids.length > 0 &&
+      activeSelectedInviteUids.length === selectableInviteUids.length;
+    setSelectedInviteUids(allSelected ? [] : [...selectableInviteUids]);
+  };
+
+  const handleSendRoomInvites = async () => {
+    if (
+      !user ||
+      !profile ||
+      !room ||
+      activeSelectedInviteUids.length === 0 ||
+      sendingRoomInvites ||
+      Object.keys(room.players).length >= room.settings.maxPlayers
+    ) {
+      return;
+    }
+    setSendingRoomInvites(true);
+    setInviteNotice(null);
+    try {
+      const { sentUids, failedUids } = await sendFriendRoomInvites({
+        targetUids: activeSelectedInviteUids,
+        sender: {
+          uid: user.uid,
+          nickname: profile.nickname,
+          iconId: profile.iconId,
+          rating: profile.rating,
+        },
+        roomId: room.roomId,
+      });
+
+      if (sentUids.length > 0) {
+        setInvitedUids((prev) => {
+          const next = new Set(prev);
+          for (const id of sentUids) next.add(id);
+          return next;
+        });
+
+        const timerId = window.setTimeout(() => {
+          inviteTimersRef.current = inviteTimersRef.current.filter((t) => t !== timerId);
+          setInvitedUids((prev) => {
+            const next = new Set(prev);
+            for (const id of sentUids) next.delete(id);
+            return next;
+          });
+        }, INVITE_TTL_MS);
+        inviteTimersRef.current.push(timerId);
+      }
+
+      setSelectedInviteUids(failedUids);
+      if (failedUids.length > 0 && sentUids.length === 0) {
+        setInviteNotice({
+          type: 'error',
+          text: `${failedUids.length}人への招待送信に失敗しました。通信環境をご確認ください。`,
+        });
+      } else if (failedUids.length > 0) {
+        setInviteNotice({
+          type: 'error',
+          text: `${sentUids.length}人に送信しました（${failedUids.length}人失敗）。`,
+        });
+      } else {
+        setInviteNotice({
+          type: 'success',
+          text: `${sentUids.length}人に招待を送信しました（60秒間有効）。`,
+        });
+      }
+    } catch {
+      setInviteNotice({
+        type: 'error',
+        text: '招待の送信に失敗しました。通信環境をご確認ください。',
+      });
+    } finally {
+      setSendingRoomInvites(false);
+    }
+  };
 
   const handleCreateRoom = async () => {
     if (!user || !profile) return;
@@ -458,6 +643,7 @@ export const RoomLobbyPage: React.FC = () => {
   const isHost = room.hostUid === user.uid;
   const myPlayer = room.players[user.uid];
   const onlineCount = playerList.filter((p) => p.online).length;
+  const isRoomFull = playerList.length >= room.settings.maxPlayers;
   const allReady = playerList.every((p) => p.isHost || p.ready || !p.online);
   const inviteUrl = buildInviteUrl(room.roomId);
   const filteredQuestionCount =
@@ -496,7 +682,7 @@ export const RoomLobbyPage: React.FC = () => {
 
   return (
     <AppFrame header={header} bodyClassName="gap-3.5 p-3.5 pb-6">
-      {/* 招待ID / ハッシュURL */}
+      {/* 招待ID / ハッシュURL / フォロー中複数人招待 */}
       <section className="rounded-2xl bg-white p-4 shadow-card">
         <p className="text-[11px] font-bold text-slate-400">ルームID・招待URL</p>
         <div className="mt-1.5 flex items-center justify-between gap-2">
@@ -526,6 +712,99 @@ export const RoomLobbyPage: React.FC = () => {
         {copyMessage && (
           <p className="mt-1.5 text-xs font-bold text-emerald-700">{copyMessage}</p>
         )}
+
+        {/* フォロー中のオンラインメンバーを複数人招待 */}
+        <div className="mt-3 border-t border-slate-100 pt-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-bold text-slate-500">
+              オンラインのフォロー中を招待
+              {activeSelectedInviteUids.length > 0 && (
+                <span className="ml-1 text-emerald-700 tabular-nums">
+                  （{activeSelectedInviteUids.length}人選択）
+                </span>
+              )}
+            </p>
+            <div className="flex items-center gap-1.5">
+              {!isRoomFull && selectableInviteUids.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={handleToggleSelectAllInvites}
+                  className="quiz-tap rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-bold text-slate-600 active:bg-slate-200"
+                >
+                  {activeSelectedInviteUids.length === selectableInviteUids.length
+                    ? '選択解除'
+                    : '全員選択'}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={
+                  isRoomFull ||
+                  activeSelectedInviteUids.length === 0 ||
+                  sendingRoomInvites
+                }
+                onClick={() => void handleSendRoomInvites()}
+                className="quiz-tap rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-black text-white disabled:opacity-40"
+              >
+                {sendingRoomInvites ? '送信中...' : 'まとめて招待'}
+              </button>
+            </div>
+          </div>
+
+          {loadingFollows ? (
+            <p className="mt-2 text-[11px] text-slate-400">オンライン状況を確認中...</p>
+          ) : isRoomFull ? (
+            <p className="mt-2 text-[11px] text-amber-700">
+              定員に達しているため追加で招待できません
+            </p>
+          ) : onlineFollowing.length === 0 ? (
+            <p className="mt-2 text-[11px] text-slate-400">
+              現在オンライン中の招待可能なフォロー中プレイヤーはいません
+            </p>
+          ) : (
+            <ul className="mt-2 flex flex-wrap gap-1.5">
+              {onlineFollowing.map((u) => {
+                const checked = activeSelectedInviteUids.includes(u.uid);
+                const alreadySent = invitedUids.has(u.uid);
+                return (
+                  <li key={u.uid}>
+                    <button
+                      type="button"
+                      disabled={alreadySent}
+                      onClick={() => toggleInviteTarget(u.uid)}
+                      className={`quiz-tap flex items-center gap-1.5 rounded-full border py-1 pl-1.5 pr-2.5 text-[11px] font-bold transition ${
+                        alreadySent
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                          : checked
+                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 active:bg-slate-100'
+                      }`}
+                    >
+                      <PresetAvatar iconId={u.iconId} size={18} />
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          checked ? 'bg-emerald-200' : 'bg-emerald-400'
+                        }`}
+                      />
+                      <span className="max-w-[110px] truncate">{u.nickname}</span>
+                      {alreadySent && <span className="text-[10px]">招待済</span>}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {inviteNotice && (
+            <p
+              className={`mt-2 text-[11px] font-bold ${
+                inviteNotice.type === 'error' ? 'text-rose-700' : 'text-emerald-700'
+              }`}
+            >
+              {inviteNotice.text}
+            </p>
+          )}
+        </div>
       </section>
 
       {/* プレイヤー枠（最大50人でも崩れないスクロールリスト） */}
