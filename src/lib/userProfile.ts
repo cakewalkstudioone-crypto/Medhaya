@@ -1,305 +1,387 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Navigate, useNavigate, useParams } from 'react-router-dom';
-import { PresetAvatar } from '../components/icons/PresetIcons';
-import { AppFrame, MuteToggleButton } from '../components/layout/AppFrame';
 import {
-  FollowListModal,
-  type SocialModalMode,
-} from '../components/social/FollowListModal';
-import { useAuth } from '../hooks/useAuth';
+  doc,
+  getDoc,
+  runTransaction,
+  setDoc,
+  updateDoc,
+  type DocumentData,
+} from 'firebase/firestore';
 import {
-  fetchFollowRelation,
-  fetchFollowSummary,
-  followUser,
-  unfollowUser,
-} from '../lib/followService';
-import { getRankByRating } from '../lib/gameConfig';
-import {
-  calculateWinRatePercent,
-  fetchPublicUserProfile,
-} from '../lib/userProfile';
-import type { PublicUserProfile } from '../types/quiz';
+  DEFAULT_ICON_ID,
+  isCustomAvatarUrl,
+  MAX_CUSTOM_ICON_DATA_URL_LENGTH,
+  PRESET_ICONS,
+} from '../components/icons/PresetIcons';
+import type { PublicUserProfile, UserProfile } from '../types/quiz';
+import { requireDb } from './firebase';
+import { ELO_INITIAL_RATING, ELO_K_FACTOR } from './gameConfig';
+import { calculateNextLoginStreak, getJstDateString } from './jstDate';
 
-export const UserProfilePage: React.FC = () => {
-  const { uid: targetUid } = useParams<{ uid: string }>();
-  const navigate = useNavigate();
-  const { user } = useAuth();
+export const NICKNAME_MIN_LENGTH = 2;
+export const NICKNAME_MAX_LENGTH = 12;
+export const BIO_MAX_LENGTH = 100;
 
-  const [targetProfile, setTargetProfile] = useState<PublicUserProfile | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+const MAX_UPLOAD_FILE_BYTES = 10 * 1024 * 1024; // 10MB
 
-  const [isFollowing, setIsFollowing] = useState<boolean>(false);
-  const [isFollowedBy, setIsFollowedBy] = useState<boolean>(false);
-  const [followingUids, setFollowingUids] = useState<string[]>([]);
-  const [followerUids, setFollowerUids] = useState<string[]>([]);
-  const [togglingFollow, setTogglingFollow] = useState<boolean>(false);
+// 禁止制御文字（ASCII制御文字・DEL・C1制御文字・ゼロ幅文字・BOM）
+const FORBIDDEN_CONTROL_CHARS_REGEX = /[\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]/g;
+// 自己紹介用（改行 \n は許可し、それ以外の制御文字を除去）
+const FORBIDDEN_BIO_CONTROL_CHARS_REGEX = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]/g;
 
-  const [modalOpen, setModalOpen] = useState<boolean>(false);
-  const [modalMode, setModalMode] = useState<SocialModalMode>('following');
+/**
+ * 制御文字を除去し、前後の半角・全角空白をトリムする
+ */
+export function sanitizeNickname(raw: string): string {
+  return raw
+    .replace(FORBIDDEN_CONTROL_CHARS_REGEX, '')
+    .replace(/^[\s\u3000]+|[\s\u3000]+$/g, '');
+}
 
-  const loadAll = useCallback(async () => {
-    if (!user || !targetUid || targetUid === user.uid) return;
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const [pub, relation, summary] = await Promise.all([
-        fetchPublicUserProfile(targetUid),
-        fetchFollowRelation(user.uid, targetUid),
-        fetchFollowSummary(targetUid),
-      ]);
-      setTargetProfile(pub);
-      setIsFollowing(relation.isFollowing);
-      setIsFollowedBy(relation.isFollowedBy);
-      setFollowingUids(summary.followingUids);
-      setFollowerUids(summary.followerUids);
-    } catch {
-      setErrorMsg('プロフィールの読み込みに失敗しました。');
-    } finally {
-      setLoading(false);
-    }
-  }, [targetUid, user]);
+export function sanitizeBio(raw: string): string {
+  return raw
+    .replace(/\r\n?/g, '\n')
+    .replace(FORBIDDEN_BIO_CONTROL_CHARS_REGEX, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
 
-  useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+export type NicknameValidationResult =
+  | { ok: true; value: string }
+  | { ok: false; error: string };
 
-  if (!user) return null;
+export function validateNickname(raw: string): NicknameValidationResult {
+  const sanitized = sanitizeNickname(raw);
+  const length = Array.from(sanitized).length;
 
-  // 自分のUIDを開いた場合はマイプロフィールへ
-  if (!targetUid || targetUid === user.uid) {
-    return <Navigate to="/profile" replace />;
+  if (length === 0) {
+    return { ok: false, error: 'ニックネームを入力してください。' };
+  }
+  if (length < NICKNAME_MIN_LENGTH) {
+    return {
+      ok: false,
+      error: `ニックネームは${NICKNAME_MIN_LENGTH}文字以上で入力してください。`,
+    };
+  }
+  if (length > NICKNAME_MAX_LENGTH) {
+    return {
+      ok: false,
+      error: `ニックネームは${NICKNAME_MAX_LENGTH}文字以内で入力してください。`,
+    };
+  }
+  return { ok: true, value: sanitized };
+}
+
+export type BioValidationResult =
+  | { ok: true; value: string }
+  | { ok: false; error: string };
+
+export function validateBio(raw: string): BioValidationResult {
+  const sanitized = sanitizeBio(raw);
+  if (sanitized.length > BIO_MAX_LENGTH) {
+    return {
+      ok: false,
+      error: `自己紹介は${BIO_MAX_LENGTH}文字以内で入力してください。`,
+    };
+  }
+  return { ok: true, value: sanitized };
+}
+
+export function normalizeIconId(iconId: string): string {
+  if (isCustomAvatarUrl(iconId)) {
+    return iconId;
+  }
+  const exists = PRESET_ICONS.some((icon) => icon.id === iconId);
+  return exists ? iconId : DEFAULT_ICON_ID;
+}
+
+/**
+ * アップロードされた画像ファイルを正方形に中央トリミングし、
+ * Firestore/RTDBにそのまま軽量保存できる Data URL（最大128px・JPEG）へ変換する。
+ */
+export async function createAvatarDataUrl(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('画像ファイル（JPG / PNG / WebP など）を選択してください。');
+  }
+  if (file.size > MAX_UPLOAD_FILE_BYTES) {
+    throw new Error('画像サイズが大きすぎます（10MB以下の画像を選択してください）。');
   }
 
-  const handleBack = () => {
-    if (window.history.length > 1) {
-      navigate(-1);
-    } else {
-      navigate('/');
-    }
-  };
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('画像を読み込めませんでした。別の画像をお試しください。'));
+      el.src = objectUrl;
+    });
 
-  const handleToggleFollow = async () => {
-    if (togglingFollow) return;
-    setTogglingFollow(true);
-    setErrorMsg(null);
-    try {
-      if (isFollowing) {
-        await unfollowUser(user.uid, targetUid);
-        setIsFollowing(false);
-        setFollowerUids((prev) => prev.filter((id) => id !== user.uid));
-      } else {
-        await followUser(user.uid, targetUid);
-        setIsFollowing(true);
-        setFollowerUids((prev) =>
-          prev.includes(user.uid) ? prev : [user.uid, ...prev],
-        );
+    const srcWidth = img.naturalWidth || img.width;
+    const srcHeight = img.naturalHeight || img.height;
+    if (srcWidth <= 0 || srcHeight <= 0) {
+      throw new Error('画像サイズが不正です。');
+    }
+
+    const cropSize = Math.min(srcWidth, srcHeight);
+    const sx = Math.floor((srcWidth - cropSize) / 2);
+    const sy = Math.floor((srcHeight - cropSize) / 2);
+
+    const presets: readonly { size: number; quality: number }[] = [
+      { size: 128, quality: 0.8 },
+      { size: 128, quality: 0.62 },
+      { size: 96, quality: 0.6 },
+      { size: 80, quality: 0.55 },
+    ];
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('画像処理の初期化に失敗しました。');
+    }
+
+    for (const preset of presets) {
+      canvas.width = preset.size;
+      canvas.height = preset.size;
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, preset.size, preset.size);
+      ctx.drawImage(img, sx, sy, cropSize, cropSize, 0, 0, preset.size, preset.size);
+
+      const dataUrl = canvas.toDataURL('image/jpeg', preset.quality);
+      if (isCustomAvatarUrl(dataUrl) && dataUrl.length <= MAX_CUSTOM_ICON_DATA_URL_LENGTH) {
+        return dataUrl;
       }
-    } catch {
-      setErrorMsg('フォロー状態の更新に失敗しました。');
-    } finally {
-      setTogglingFollow(false);
     }
+
+    throw new Error('画像の圧縮に失敗しました。別の画像でお試しください。');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export function parseUserProfileDoc(data: DocumentData | undefined): UserProfile | null {
+  if (!data || typeof data.nickname !== 'string') return null;
+  const now = Date.now();
+  return {
+    nickname: data.nickname,
+    iconId: typeof data.iconId === 'string' ? normalizeIconId(data.iconId) : DEFAULT_ICON_ID,
+    bio: typeof data.bio === 'string' ? data.bio : '',
+    rating: typeof data.rating === 'number' ? data.rating : ELO_INITIAL_RATING,
+    wins: typeof data.wins === 'number' ? data.wins : 0,
+    losses: typeof data.losses === 'number' ? data.losses : 0,
+    draws: typeof data.draws === 'number' ? data.draws : 0,
+    currentStreak: typeof data.currentStreak === 'number' ? data.currentStreak : 0,
+    maxStreak: typeof data.maxStreak === 'number' ? data.maxStreak : 0,
+    lastLoginAt: typeof data.lastLoginAt === 'number' ? data.lastLoginAt : now,
+    lastLoginDateJst:
+      typeof data.lastLoginDateJst === 'string' ? data.lastLoginDateJst : getJstDateString(now),
+    loginStreak: typeof data.loginStreak === 'number' && data.loginStreak >= 1 ? data.loginStreak : 1,
+    createdAt: typeof data.createdAt === 'number' ? data.createdAt : now,
+    updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : now,
   };
+}
 
-  const openSocialModal = (mode: SocialModalMode) => {
-    setModalMode(mode);
-    setModalOpen(true);
+export function toPublicUserProfile(
+  uid: string,
+  data: DocumentData | undefined,
+): PublicUserProfile | null {
+  const parsed = parseUserProfileDoc(data);
+  if (!parsed) return null;
+  return {
+    uid,
+    nickname: parsed.nickname,
+    iconId: parsed.iconId,
+    bio: parsed.bio,
+    rating: parsed.rating,
+    wins: parsed.wins,
+    losses: parsed.losses,
+    draws: parsed.draws,
+    currentStreak: parsed.currentStreak,
+    maxStreak: parsed.maxStreak,
   };
+}
 
-  const header = (
-    <header className="sticky top-0 z-10 flex items-center justify-between bg-brand-600 px-3.5 py-3 text-white shadow-sm">
-      <button
-        type="button"
-        onClick={handleBack}
-        className="quiz-tap rounded-lg bg-white/15 px-2.5 py-1.5 text-xs font-bold text-white active:bg-white/25"
-      >
-        ← 戻る
-      </button>
-      <h1 className="text-base font-black tracking-tight">プロフィール</h1>
-      <MuteToggleButton className="bg-white/15 text-white active:bg-white/25" />
-    </header>
-  );
+export async function fetchUserProfile(uid: string): Promise<UserProfile | null> {
+  const db = requireDb();
+  const snap = await getDoc(doc(db, 'users', uid));
+  if (!snap.exists()) return null;
+  return parseUserProfileDoc(snap.data());
+}
 
-  if (loading) {
-    return (
-      <AppFrame header={header} bodyClassName="items-center justify-center p-6 text-center">
-        <div className="h-9 w-9 animate-spin rounded-full border-4 border-brand-200 border-t-brand-600" />
-        <p className="mt-3 text-xs font-bold text-slate-500">プロフィールを読み込み中...</p>
-      </AppFrame>
-    );
+export async function fetchPublicUserProfile(uid: string): Promise<PublicUserProfile | null> {
+  const db = requireDb();
+  const snap = await getDoc(doc(db, 'users', uid));
+  if (!snap.exists()) return null;
+  return toPublicUserProfile(snap.id, snap.data());
+}
+
+/**
+ * 初回オンボーディングで users/{uid} を新規作成する（emailは保存しない）
+ */
+export async function createUserProfile(
+  uid: string,
+  rawNickname: string,
+  rawIconId: string,
+): Promise<UserProfile> {
+  const validation = validateNickname(rawNickname);
+  if (!validation.ok) {
+    throw new Error(validation.error);
   }
 
-  if (!targetProfile) {
-    return (
-      <AppFrame header={header} bodyClassName="justify-center p-5">
-        <section className="rounded-2xl bg-white p-6 text-center shadow-card">
-          <p className="text-base font-black text-slate-800">ユーザーが見つかりません</p>
-          <p className="mt-1.5 text-xs text-slate-500">
-            IDが間違っているか、アカウントが存在しない可能性があります。
-          </p>
-          <button
-            type="button"
-            onClick={handleBack}
-            className="quiz-tap mt-5 w-full rounded-xl bg-brand-600 py-3 text-sm font-black text-white"
-          >
-            戻る
-          </button>
-        </section>
-      </AppFrame>
-    );
+  const db = requireDb();
+  const now = Date.now();
+  const profile: UserProfile = {
+    nickname: validation.value,
+    iconId: normalizeIconId(rawIconId),
+    bio: '',
+    rating: ELO_INITIAL_RATING,
+    wins: 0,
+    losses: 0,
+    draws: 0,
+    currentStreak: 0,
+    maxStreak: 0,
+    lastLoginAt: now,
+    lastLoginDateJst: getJstDateString(now),
+    loginStreak: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await setDoc(doc(db, 'users', uid), profile);
+  return profile;
+}
+
+/**
+ * ログイン時・ホーム表示時にログイン履歴とJST連続ログイン日数を更新する
+ */
+export async function touchUserLogin(
+  uid: string,
+  currentProfile: UserProfile,
+  options: { force?: boolean } = {},
+): Promise<void> {
+  const now = Date.now();
+  const streakResult = calculateNextLoginStreak(
+    currentProfile.lastLoginDateJst,
+    currentProfile.loginStreak,
+    now,
+  );
+
+  // 同日かつ直近60秒以内に更新済みなら不要な書き込みをスキップ
+  if (
+    !options.force &&
+    !streakResult.dateChanged &&
+    now - currentProfile.lastLoginAt < 60_000
+  ) {
+    return;
   }
 
-  const rank = getRankByRating(targetProfile.rating);
-  const winRate = calculateWinRatePercent(targetProfile.wins, targetProfile.losses);
-  const isMutual = isFollowing && isFollowedBy;
+  const db = requireDb();
+  await updateDoc(doc(db, 'users', uid), {
+    lastLoginAt: now,
+    lastLoginDateJst: streakResult.nextDateJst,
+    loginStreak: streakResult.nextStreak,
+    updatedAt: now,
+  });
+}
 
-  return (
-    <AppFrame header={header} showBottomNav bodyClassName="gap-3.5 p-4">
-      {/* ブロック1：アカウント情報・自己紹介・フォロー */}
-      <section className="rounded-2xl bg-white p-4 shadow-card">
-        <div className="flex items-center gap-3.5">
-          <PresetAvatar
-            iconId={targetProfile.iconId}
-            size={56}
-            className="shadow-sm ring-2 ring-slate-100"
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <p className="truncate text-lg font-black text-slate-800">
-                {targetProfile.nickname}
-              </p>
-              {isMutual ? (
-                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-black text-emerald-700">
-                  相互フォロー
-                </span>
-              ) : isFollowedBy ? (
-                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
-                  フォローされています
-                </span>
-              ) : null}
-            </div>
-            <div className="mt-1.5 flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => openSocialModal('following')}
-                className="quiz-tap text-xs font-bold text-slate-600 active:opacity-70"
-              >
-                <span className="font-black text-slate-900 tabular-nums">
-                  {followingUids.length}
-                </span>{' '}
-                フォロー中
-              </button>
-              <button
-                type="button"
-                onClick={() => openSocialModal('followers')}
-                className="quiz-tap text-xs font-bold text-slate-600 active:opacity-70"
-              >
-                <span className="font-black text-slate-900 tabular-nums">
-                  {followerUids.length}
-                </span>{' '}
-                フォロワー
-              </button>
-            </div>
-          </div>
-        </div>
+export async function updateUserNickname(uid: string, rawNickname: string): Promise<string> {
+  const validation = validateNickname(rawNickname);
+  if (!validation.ok) {
+    throw new Error(validation.error);
+  }
+  const db = requireDb();
+  await updateDoc(doc(db, 'users', uid), {
+    nickname: validation.value,
+    updatedAt: Date.now(),
+  });
+  return validation.value;
+}
 
-        {/* 自己紹介 */}
-        <div className="mt-3.5 rounded-xl bg-slate-50 px-3 py-2.5">
-          <p className="text-[10px] font-bold text-slate-400">自己紹介</p>
-          {targetProfile.bio ? (
-            <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-700">
-              {targetProfile.bio}
-            </p>
-          ) : (
-            <p className="mt-1 text-xs text-slate-400">自己紹介はまだ設定されていません</p>
-          )}
-        </div>
+export async function updateUserIcon(uid: string, rawIconId: string): Promise<string> {
+  const iconId = normalizeIconId(rawIconId);
+  const db = requireDb();
+  await updateDoc(doc(db, 'users', uid), {
+    iconId,
+    updatedAt: Date.now(),
+  });
+  return iconId;
+}
 
-        {/* フォローボタン */}
-        <div className="mt-3.5">
-          <button
-            type="button"
-            disabled={togglingFollow}
-            onClick={() => void handleToggleFollow()}
-            className={`quiz-tap w-full rounded-xl py-2.5 text-sm font-black transition disabled:opacity-60 ${
-              isFollowing
-                ? 'border border-slate-300 bg-white text-slate-700 active:bg-slate-50'
-                : 'bg-brand-600 text-white active:bg-brand-700'
-            }`}
-          >
-            {togglingFollow
-              ? '更新中...'
-              : isFollowing
-                ? 'フォロー中（タップで解除）'
-                : isFollowedBy
-                  ? 'フォローバックする'
-                  : 'フォローする'}
-          </button>
-        </div>
+export async function updateUserBio(uid: string, rawBio: string): Promise<string> {
+  const validation = validateBio(rawBio);
+  if (!validation.ok) {
+    throw new Error(validation.error);
+  }
+  const db = requireDb();
+  await updateDoc(doc(db, 'users', uid), {
+    bio: validation.value,
+    updatedAt: Date.now(),
+  });
+  return validation.value;
+}
 
-        {errorMsg && (
-          <p className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
-            {errorMsg}
-          </p>
-        )}
-      </section>
+export interface PveRatingUpdateResult {
+  ratingBefore: number;
+  ratingDelta: number;
+  ratingAfter: number;
+  currentStreak: number;
+}
 
-      {/* ブロック2：レート・勝率・連勝記録 */}
-      <section className="rounded-2xl bg-white p-4 shadow-card">
-        <div className="flex items-center justify-between">
-          <div>
-            <p className="text-[11px] font-bold text-slate-400">1v1 レート</p>
-            <p className="mt-0.5 text-3xl font-black tracking-tight text-slate-800 tabular-nums">
-              {targetProfile.rating}
-            </p>
-          </div>
-          <div className="flex flex-col items-end">
-            <span className="text-[11px] font-bold text-slate-400">ランク</span>
-            <span
-              className={`mt-1 inline-flex min-w-[48px] items-center justify-center rounded-xl px-3 py-1 text-lg font-black ${rank.badgeColor} ${rank.textColor}`}
-            >
-              {rank.label}
-            </span>
-          </div>
-        </div>
+/**
+ * PvE（研修医・教授）での対戦結果をEloレーティング・戦績としてFirestoreへ反映する
+ */
+export async function applyPveRatedMatchResult(
+  uid: string,
+  cpuVirtualRating: number,
+  outcome: 'win' | 'lose' | 'draw',
+): Promise<PveRatingUpdateResult> {
+  const db = requireDb();
+  const userRef = doc(db, 'users', uid);
 
-        <div className="mt-4 grid grid-cols-3 gap-2 border-t border-slate-100 pt-3.5 text-center">
-          <div className="rounded-xl bg-slate-50 px-2 py-2.5">
-            <p className="text-[11px] font-bold text-slate-400">1v1戦績</p>
-            <p className="mt-1 text-sm font-black text-slate-800 tabular-nums">
-              {targetProfile.wins}勝{targetProfile.losses}敗
-            </p>
-            {targetProfile.draws > 0 && (
-              <p className="text-[10px] font-medium text-slate-400 tabular-nums">
-                ({targetProfile.draws}分)
-              </p>
-            )}
-          </div>
-          <div className="rounded-xl bg-slate-50 px-2 py-2.5">
-            <p className="text-[11px] font-bold text-slate-400">勝率</p>
-            <p className="mt-1 text-sm font-black text-slate-800 tabular-nums">{winRate}%</p>
-          </div>
-          <div className="rounded-xl bg-slate-50 px-2 py-2.5">
-            <p className="text-[11px] font-bold text-slate-400">最高連勝</p>
-            <p className="mt-1 text-sm font-black text-slate-800 tabular-nums">
-              {targetProfile.maxStreak}連勝
-            </p>
-            <p className="text-[10px] font-medium text-slate-500 tabular-nums">
-              現在 {targetProfile.currentStreak}連勝
-            </p>
-          </div>
-        </div>
-      </section>
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(userRef);
+    const data = snap.exists() ? snap.data() : undefined;
 
-      <FollowListModal
-        open={modalOpen}
-        initialMode={modalMode}
-        myUid={user.uid}
-        followingUids={followingUids}
-        followerUids={followerUids}
-        onClose={() => setModalOpen(false)}
-      />
-    </AppFrame>
-  );
-};
+    const ratingBefore =
+      typeof data?.rating === 'number' ? data.rating : ELO_INITIAL_RATING;
+    const prevWins = typeof data?.wins === 'number' ? data.wins : 0;
+    const prevLosses = typeof data?.losses === 'number' ? data.losses : 0;
+    const prevDraws = typeof data?.draws === 'number' ? data.draws : 0;
+    const prevStreak = typeof data?.currentStreak === 'number' ? data.currentStreak : 0;
+    const prevMaxStreak = typeof data?.maxStreak === 'number' ? data.maxStreak : 0;
+
+    const expected = 1 / (1 + 10 ** ((cpuVirtualRating - ratingBefore) / 400));
+    const actualScore = outcome === 'win' ? 1 : outcome === 'draw' ? 0.5 : 0;
+    const rawDelta = Math.round(ELO_K_FACTOR * (actualScore - expected));
+    const ratingAfter = Math.max(100, ratingBefore + rawDelta);
+    const ratingDelta = ratingAfter - ratingBefore;
+
+    const nextWins = outcome === 'win' ? prevWins + 1 : prevWins;
+    const nextLosses = outcome === 'lose' ? prevLosses + 1 : prevLosses;
+    const nextDraws = outcome === 'draw' ? prevDraws + 1 : prevDraws;
+    const nextStreak =
+      outcome === 'win' ? prevStreak + 1 : outcome === 'lose' ? 0 : prevStreak;
+    const nextMaxStreak = Math.max(prevMaxStreak, nextStreak);
+
+    tx.update(userRef, {
+      rating: ratingAfter,
+      wins: nextWins,
+      losses: nextLosses,
+      draws: nextDraws,
+      currentStreak: nextStreak,
+      maxStreak: nextMaxStreak,
+      updatedAt: Date.now(),
+    });
+
+    return {
+      ratingBefore,
+      ratingDelta,
+      ratingAfter,
+      currentStreak: nextStreak,
+    };
+  });
+}
+
+export function calculateWinRatePercent(wins: number, losses: number): number {
+  const decided = wins + losses;
+  if (decided <= 0) return 0;
+  return Math.round((wins / decided) * 1000) / 10;
+}
