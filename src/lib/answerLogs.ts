@@ -45,15 +45,18 @@ export interface QuestionDifficultyBadge {
   badgeClass: string;
 }
 
+export type QuestionStatsMap = Map<string, QuestionStatRecord>;
+type StatsListener = () => void;
+
 const STATS_CACHE_TTL_MS = 5 * 60 * 1000;
 const MIN_ATTEMPTS_FOR_GLOBAL_BADGE = 2;
 const TRICKY_WRONG_RATE_THRESHOLD = 0.35;
 const HARD_CORRECT_RATE_THRESHOLD = 0.4;
 
-let statsMemoryMap = new Map<string, QuestionStatRecord>();
+let statsMemoryMap: QuestionStatsMap = new Map();
 let statsLoadedAt = 0;
-let statsInflight: Promise> | null = null;
-const listeners = new Set<() => void>();
+let statsInflight: Promise<QuestionStatsMap> | null = null;
+const listeners: Set<StatsListener> = new Set();
 
 function notifyStatsListeners(): void {
   listeners.forEach((fn) => fn());
@@ -85,7 +88,7 @@ function parseStatDoc(id: string, data: DocumentData): QuestionStatRecord | null
 
 export async function refreshQuestionStatsCache(
   force: boolean = false,
-): Promise> {
+): Promise<QuestionStatsMap> {
   const now = Date.now();
   if (!force && statsLoadedAt > 0 && now - statsLoadedAt < STATS_CACHE_TTL_MS) {
     return statsMemoryMap;
@@ -99,7 +102,7 @@ export async function refreshQuestionStatsCache(
     try {
       const db = requireDb();
       const snapshot = await getDocs(collection(db, 'questionStats'));
-      const next = new Map<string, QuestionStatRecord>();
+      const next: QuestionStatsMap = new Map();
       snapshot.forEach((docSnap) => {
         const parsed = parseStatDoc(docSnap.id, docSnap.data());
         if (parsed) {
@@ -128,7 +131,7 @@ export function useQuestionStats(): ReadonlyMap<string, QuestionStatRecord> {
   const [, setVersion] = useState<number>(0);
 
   useEffect(() => {
-    const listener = () => setVersion((v) => v + 1);
+    const listener: StatsListener = () => setVersion((v) => v + 1);
     listeners.add(listener);
     void refreshQuestionStatsCache(false);
     return () => {
@@ -173,7 +176,7 @@ export function evaluateQuestionBadge(
     return {
       type: 'personal_tricky',
       label: '要注意',
-      shortNote: `複数回ミス`,
+      shortNote: '複数回ミス',
       badgeClass: 'bg-orange-100 text-orange-800 ring-1 ring-orange-300/80',
     };
   }
@@ -183,7 +186,7 @@ export function evaluateQuestionBadge(
 
 export interface RecordUserAnswerInput {
   uid: string;
-  question: Pick<Question, 'id' | 'category' | 'question' | 'triggerWord'>;
+  question: Question;
   mode: AnswerLogMode;
   outcome: AnswerLogOutcome;
   buzzCharIndex: number | null;
@@ -258,7 +261,7 @@ export async function recordUserAnswerAndStats({
               return next;
             });
 
-            const cloned = new Map(statsMemoryMap);
+            const cloned: QuestionStatsMap = new Map(statsMemoryMap);
             cloned.set(question.id, updatedRecord);
             statsMemoryMap = cloned;
             notifyStatsListeners();
