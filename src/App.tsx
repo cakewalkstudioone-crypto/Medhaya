@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { FirebaseUnconfiguredScreen } from './components/FirebaseUnconfiguredScreen';
 import { AppFrame } from './components/layout/AppFrame';
+import { InviteToastBanner } from './components/social/InviteToastBanner';
 import { isAdminUid } from './config/appConfig';
 import {
   AuthProvider,
@@ -10,6 +11,7 @@ import {
   useAuth,
 } from './hooks/useAuth';
 import { firebaseStatus } from './lib/firebase';
+import { attachPresenceSync } from './lib/presenceService';
 import { AdminProposalsPage } from './pages/AdminProposalsPage';
 import { HomePage } from './pages/HomePage';
 import { LoginPage } from './pages/LoginPage';
@@ -77,6 +79,11 @@ const ProtectedRoute: React.FC<{ children: React.ReactElement; adminOnly?: boole
 }) => {
   const { user, profile, authLoading, profileLoading, profileError } = useAuth();
   const location = useLocation();
+  const myUid = user?.uid ?? null;
+  const myNickname = profile?.nickname ?? null;
+  const myIconId = profile?.iconId ?? null;
+  const myRating = profile?.rating ?? null;
+  const inGame = location.pathname.startsWith('/game/');
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -84,6 +91,19 @@ const ProtectedRoute: React.FC<{ children: React.ReactElement; adminOnly?: boole
       savePendingRedirect(fullPath);
     }
   }, [authLoading, user, location.pathname, location.search]);
+
+  useEffect(() => {
+    if (!myUid || myNickname === null || myIconId === null || myRating === null) return;
+    return attachPresenceSync(
+      myUid,
+      {
+        nickname: myNickname,
+        iconId: myIconId,
+        rating: myRating,
+      },
+      inGame ? 'in_game' : 'online',
+    );
+  }, [inGame, myIconId, myNickname, myRating, myUid]);
 
   if (authLoading || (user && profileLoading)) {
     return <FullScreenLoader />;
@@ -120,7 +140,12 @@ const ProtectedRoute: React.FC<{ children: React.ReactElement; adminOnly?: boole
     return <Navigate to="/" replace />;
   }
 
-  return children;
+  return (
+    <>
+      <InviteToastBanner />
+      {children}
+    </>
+  );
 };
 
 const AppRoutes: React.FC = () => {
