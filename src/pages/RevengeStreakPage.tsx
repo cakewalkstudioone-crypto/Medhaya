@@ -554,16 +554,18 @@ export const RevengeStreakPage: React.FC = () => {
     );
 
     return (
-      <AppFrame header={header} bodyClassName="gap-4 p-4">
-        <section className="rounded-2xl bg-gradient-to-br from-violet-600 via-purple-600 to-fuchsia-600 p-4 text-white shadow-card">
-          <span className="inline-flex rounded-md bg-white/20 px-2 py-0.5 text-[10px] font-extrabold tracking-widest">
-            REVENGE STREAK
-          </span>
-          <h2 className="mt-1.5 text-lg font-black leading-snug">
-            間違い履歴からランダム{REVENGE_BATCH_SIZE}問を早押し連戦
-          </h2>
-          <p className="mt-1 text-xs font-medium text-white/90">
-            正解した問題は自動で「克服済み」へ。1問ずつ解説を確認しながらテンポよく弱点を潰せます。
+      <AppFrame header={header} bodyClassName="gap-3.5 p-3.5 pb-6">
+        <section className="rounded-2xl bg-white p-4 shadow-card">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-black text-slate-800">
+              間違い履歴からランダム{REVENGE_BATCH_SIZE}問を早押し連戦
+            </h2>
+            <span className="shrink-0 rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-black text-violet-700">
+              自動克服
+            </span>
+          </div>
+          <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+            正解した問題は自動で「克服済み」に更新されます。1問ずつ解説を確認しながら弱点を復習できます。
           </p>
         </section>
 
@@ -582,21 +584,21 @@ export const RevengeStreakPage: React.FC = () => {
           <section className="rounded-2xl bg-white p-6 text-center shadow-card">
             <p className="text-sm font-black text-slate-800">まだ間違い履歴がありません</p>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
-              対戦やPvEで誤答・時間切れ・押し負けになった問題が自動記録されると、ここから5問連戦で復習できるようになります。
+              対戦や練習で誤答・時間切れ・押し負けになった問題が自動記録されると、ここから5問連戦で復習できるようになります。
             </p>
-            <div className="mt-4 grid grid-cols-2 gap-2.5">
+            <div className="mt-5 flex flex-col gap-2">
               <button
                 type="button"
                 onPointerDown={() => soundManager.unlock()}
                 onClick={() => navigate('/pve')}
-                className="quiz-tap rounded-xl bg-emerald-600 py-3 text-xs font-black text-white shadow-sm"
+                className="quiz-tap w-full rounded-xl bg-violet-600 py-3 text-sm font-black text-white active:bg-violet-700"
               >
                 ひとりで練習へ
               </button>
               <button
                 type="button"
                 onClick={() => navigate('/')}
-                className="quiz-tap rounded-xl border border-slate-300 bg-white py-3 text-xs font-black text-slate-700"
+                className="quiz-tap py-2 text-xs font-bold text-slate-500"
               >
                 ホームへ戻る
               </button>
@@ -606,19 +608,20 @@ export const RevengeStreakPage: React.FC = () => {
           <>
             <section className="rounded-2xl bg-white p-4 shadow-card">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-bold text-slate-500">対象ジャンル</p>
-                <span className="text-[11px] font-bold text-violet-700 tabular-nums">
+                <p className="text-xs font-bold text-slate-500">出題設定</p>
+                <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[11px] font-black text-violet-700 tabular-nums">
                   未克服 {unmasteredInCategoryCount} 問
                 </span>
               </div>
 
-              <div className="mt-2 flex flex-wrap gap-1.5">
+              <p className="mt-2.5 text-[11px] font-bold text-slate-500">ジャンル</p>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
                 <button
                   type="button"
                   onClick={() => setSelectedCategory('ALL')}
-                  className={`quiz-tap rounded-xl px-3 py-2 text-xs font-black transition ${
+                  className={`quiz-tap rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
                     selectedCategory === 'ALL'
-                      ? 'bg-violet-600 text-white shadow-sm'
+                      ? 'bg-violet-600 text-white'
                       : 'bg-slate-100 text-slate-600'
                   }`}
                 >
@@ -632,9 +635,9 @@ export const RevengeStreakPage: React.FC = () => {
                       key={cat}
                       type="button"
                       onClick={() => setSelectedCategory(cat)}
-                      className={`quiz-tap rounded-xl px-3 py-2 text-xs font-bold transition ${
+                      className={`quiz-tap rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
                         active
-                          ? 'bg-violet-600 text-white shadow-sm'
+                          ? 'bg-violet-600 text-white'
                           : 'bg-slate-100 text-slate-600'
                       }`}
                     >
@@ -681,14 +684,14 @@ export const RevengeStreakPage: React.FC = () => {
                 disabled={targetBatchCount === 0}
                 onPointerDown={() => soundManager.unlock()}
                 onClick={() => startRevengeMatch()}
-                className="quiz-tap rounded-2xl bg-gradient-to-r from-violet-600 to-fuchsia-600 py-4 text-lg font-black text-white shadow-buzzer transition active:translate-y-0.5 disabled:opacity-50"
+                className="quiz-tap w-full rounded-2xl bg-amber-400 py-4 text-lg font-black text-amber-950 shadow-buzzer transition active:translate-y-0.5 disabled:opacity-50"
               >
                 弱点リベンジ開始！（全 {targetBatchCount} 問）
               </button>
               <button
                 type="button"
                 onClick={() => navigate('/mistakes')}
-                className="quiz-tap rounded-xl border border-slate-300 bg-white py-2.5 text-xs font-bold text-slate-600"
+                className="quiz-tap w-full rounded-xl bg-slate-100 py-2.5 text-xs font-bold text-slate-600 active:bg-slate-200"
               >
                 間違い履歴一覧を見る
               </button>
