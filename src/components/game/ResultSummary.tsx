@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from 'react';
+import { evaluateQuestionBadge, useQuestionStats } from '../../lib/answerLogs';
 import {
   evaluateGodBuzz,
   splitQuestionWithTrigger,
   type GodBuzzEvaluation,
 } from '../../lib/panelGenerator';
+import { submitQuestionReport } from '../../lib/questionReports';
 import type { Question, RoundLog } from '../../types/quiz';
 import { PresetAvatar } from '../icons/PresetIcons';
 
@@ -56,7 +58,11 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
   onRematch,
   onGoHome,
 }) => {
+  const questionStats = useQuestionStats();
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
+  const [reportedQuestionIds, setReportedQuestionIds] = useState<Set<string>>(() => new Set());
+  const [reportingQuestionId, setReportingQuestionId] = useState<string | null>(null);
+  const [reportError, setReportError] = useState<string | null>(null);
 
   const playerLookup = useMemo(() => {
     const map = new Map<string, ResultPlayerEntry>();
@@ -94,6 +100,30 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
     });
     return highlights;
   }, [myUid, questionsMap, roundLogs]);
+
+  const handleOneTapReport = async (question: Question) => {
+    if (reportedQuestionIds.has(question.id) || reportingQuestionId === question.id) return;
+    setReportingQuestionId(question.id);
+    setReportError(null);
+    try {
+      await submitQuestionReport({
+        question,
+        reporterUid: myUid,
+        reporterNickname: myEntry?.nickname ?? 'プレイヤー',
+        reason: 'typo_or_alias',
+      });
+      setReportedQuestionIds((prev) => {
+        const next = new Set(prev);
+        next.add(question.id);
+        return next;
+      });
+    } catch (err) {
+      console.warn('[MedHaya] 誤植・別解報告の送信に失敗しました:', err);
+      setReportError('報告の送信に失敗しました。通信環境またはFirestoreルールをご確認ください。');
+    } finally {
+      setReportingQuestionId(null);
+    }
+  };
 
   const bannerClass =
     outcomeType === 'win'
@@ -254,6 +284,12 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
           </span>
         </div>
 
+        {reportError && (
+          <p className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-700">
+            {reportError}
+          </p>
+        )}
+
         <ul className="mt-2.5 space-y-2">
           {roundLogs.map((log, idx) => {
             const q = questionsMap.get(log.questionId);
@@ -268,6 +304,10 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
                 : null;
             const isMyGodBuzz = Boolean(myGodEval?.isGodBuzz);
             const winner = log.winnerUid ? playerLookup.get(log.winnerUid) : null;
+            const stat = questionStats.get(q.id);
+            const difficultyBadge = evaluateQuestionBadge(stat);
+            const isReported = reportedQuestionIds.has(q.id);
+            const isReporting = reportingQuestionId === q.id;
 
             const godBuzzEntries = log.buzzHistory
               .filter((b) => b.result === 'correct')
@@ -300,7 +340,7 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
                 <button
                   type="button"
                   onClick={() => setExpandedIndex(isExpanded ? null : idx)}
-                  className="quiz-tap w-full p-3 text-left"
+                  className="quiz-tap w-full p-3 pb-2 text-left"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -315,6 +355,14 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
                       >
                         {statusBadge.text}
                       </span>
+                      {difficultyBadge && (
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-black ${difficultyBadge.badgeClass}`}
+                        >
+                          {difficultyBadge.type === 'tricky' ? '⚠ ' : '🔥 '}
+                          {difficultyBadge.label}
+                        </span>
+                      )}
                       {isMyGodBuzz && myGodEval?.label && (
                         <span className="inline-flex items-center gap-0.5 rounded bg-gradient-to-r from-amber-400 to-yellow-300 px-1.5 py-0.5 text-[10px] font-black text-amber-950 shadow-xs">
                           <span>⚡</span>
@@ -368,6 +416,31 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
                     )}
                   </div>
                 </button>
+
+                {/* 1タップ「誤植・別解かも」報告バー */}
+                <div className="flex items-center justify-between gap-2 px-3 pb-2.5">
+                  <span className="text-[10px] font-medium text-slate-400 tabular-nums">
+                    {stat && stat.attempts >= 2
+                      ? `全体正答率 ${Math.round((stat.correctCount / stat.attempts) * 100)}%（${stat.attempts}回）`
+                      : `ID: ${q.id}`}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isReported || isReporting}
+                    onClick={() => void handleOneTapReport(q)}
+                    className={`quiz-tap rounded-lg border px-2.5 py-1 text-[10px] font-bold transition ${
+                      isReported
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                        : 'border-slate-200 bg-white text-slate-500 active:bg-slate-100'
+                    }`}
+                  >
+                    {isReported
+                      ? '✓ 報告済み'
+                      : isReporting
+                        ? '送信中...'
+                        : '⚑ 誤植・別解かも'}
+                  </button>
+                </div>
 
                 {isExpanded && (
                   <div className="border-t border-slate-200 bg-white px-3 py-2.5 text-xs leading-relaxed text-slate-700">
