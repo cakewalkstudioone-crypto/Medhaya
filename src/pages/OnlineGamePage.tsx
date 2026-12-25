@@ -37,9 +37,12 @@ import {
   finalizeMultiBuzzRound,
   finishMyMultiBuzz,
   finishRoundAsThrough,
+  formatRuleLabel,
   getCoordinatorUid,
   getEffectiveQuestionStartedAt,
   getRematchTargetUids,
+  getRoomMaxMistakes,
+  getRoomWinScore,
   getSortedRoundLogs,
   isSimultaneousRoom,
   isValidRoomId,
@@ -200,7 +203,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     }
   }, [navigate, room?.status, roomId]);
 
-  // 他プレイヤーの結果SE・瞬間○×演出と押し負け記録
+  // 他プレイヤーの結果SE・瞬間○×演出と押し負け記録＆解答統計記録
   // ※同時解答モード中は締切（question_end）が来るまで他人の結果を一切出さない
   useEffect(() => {
     if (!room || !user) return;
@@ -441,12 +444,13 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     updateLeft();
     const countdownTimer = window.setInterval(updateLeft, 100);
 
-    const onlineUids = Object.entries(room.players)
-      .filter(([, p]) => p.online)
+    // 生存かつオンライン中のプレイヤー全員が解答終了していれば即集計
+    const activeOnlineUids = Object.entries(room.players)
+      .filter(([, p]) => p.online && !p.disqualified)
       .map(([uid]) => uid);
     const allFinished =
-      onlineUids.length > 0 &&
-      onlineUids.every((uid) => {
+      activeOnlineUids.length > 0 &&
+      activeOnlineUids.every((uid) => {
         const entry = room.multiBuzzes[uid];
         return Boolean(entry && entry.status !== 'answering');
       });
@@ -620,6 +624,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
   const handleBuzz = useCallback(async () => {
     if (!room || !user || !currentQuestion) return;
     if (room.status !== 'playing') return;
+    if (room.players[user.uid]?.disqualified) return;
     if (buzzBusyRef.current) return;
 
     const serverNow = getServerNow();
@@ -938,6 +943,10 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     );
   }
 
+  const roomWinScore = getRoomWinScore(room.settings);
+  const roomMaxMistakes = getRoomMaxMistakes(room.settings);
+  const roomRuleLabel = formatRuleLabel(roomWinScore, roomMaxMistakes);
+
   // ===== リザルト画面 =====
   if (room.status === 'finished') {
     const sortedLogs = getSortedRoundLogs(room);
@@ -951,11 +960,21 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       const outcome = resolve1v1OutcomeForUser(room, user.uid);
       outcomeType = outcome === 'win' ? 'win' : outcome === 'loss' ? 'lose' : 'draw';
       headline = outcome === 'win' ? 'WIN!' : outcome === 'loss' ? 'LOSE...' : 'DRAW';
+
+      const myDq = Boolean(room.players[user.uid]?.disqualified);
+      const oppDq = oppUid ? Boolean(room.players[oppUid]?.disqualified) : false;
+
       if (room.finishReason === 'forfeit') {
         subHeadline =
           outcome === 'win'
             ? '相手の切断により不戦勝となりました'
             : '切断により不戦敗となりました';
+      } else if (myDq && !oppDq) {
+        subHeadline = `${roomMaxMistakes}回ミスにより失格となりました`;
+      } else if (!myDq && oppDq) {
+        subHeadline = `相手が${roomMaxMistakes}回ミスで失格し勝利！`;
+      } else if (outcome === 'win' && (room.players[user.uid]?.score ?? 0) >= roomWinScore) {
+        subHeadline = `${roomWinScore}pt先取を達成しました！`;
       }
 
       const oppRating = oppUid ? (room.players[oppUid]?.rating ?? 1200) : 1200;
@@ -968,7 +987,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       for (const [uid, p] of Object.entries(room.players)) {
         resultPlayers.push({
           uid,
-          nickname: p.nickname,
+          nickname: p.disqualified ? `${p.nickname}（失格）` : p.nickname,
           iconId: p.iconId,
           score: p.score,
           isMe: uid === user.uid,
@@ -983,12 +1002,12 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
         .filter(Boolean)
         .join('・');
       headline = winnerUids.includes(user.uid) ? '1位！' : '対戦終了';
-      subHeadline = winnerNames ? `優勝：${winnerNames}` : undefined;
+      subHeadline = winnerNames ? `優勝：${winnerNames}（${roomRuleLabel}）` : roomRuleLabel;
 
       for (const [uid, p] of Object.entries(room.players)) {
         resultPlayers.push({
           uid,
-          nickname: p.nickname,
+          nickname: p.disqualified ? `${p.nickname}（失格）` : p.nickname,
           iconId: p.iconId,
           score: p.score,
           isMe: uid === user.uid,
@@ -1024,7 +1043,9 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
         )}
         <ResultSummary
           modeLabel={
-            room.mode === '1v1' ? 'ランダムマッチ（1v1）' : `フレンド対戦（ルーム ${room.roomId}）`
+            room.mode === '1v1'
+              ? `ランダムマッチ（1v1・${roomRuleLabel}）`
+              : `フレンド対戦（ルーム ${room.roomId}・${roomRuleLabel}）`
           }
           headline={headline}
           subHeadline={subHeadline}
@@ -1043,8 +1064,9 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     );
   }
 
-  // ===== 対戦中画面（ナビバー非表示） =====
+  // ===== 対戦中画面（1画面固定・スクロール不要） =====
   const myPlayer = room.players[user.uid];
+  const myDisqualified = Boolean(myPlayer?.disqualified);
   const myMultiBuzz = isSimultaneous ? room.multiBuzzes[user.uid] : undefined;
   const activeMultiBuzzCount = isSimultaneous ? Object.keys(room.multiBuzzes).length : 0;
 
@@ -1063,9 +1085,12 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
           nickname: p.nickname,
           iconId: p.iconId,
           score: p.score,
+          mistakes: p.mistakes,
+          maxMistakes: roomMaxMistakes,
+          isDisqualified: p.disqualified,
           isMe,
           isBuzzed: isMe ? entry?.status === 'answering' : Boolean(entry),
-          isLocked: isMe ? Boolean(entry && entry.status !== 'answering') : false,
+          isLocked: p.disqualified || (isMe ? Boolean(entry && entry.status !== 'answering') : false),
           isOffline: !p.online,
         };
       }
@@ -1076,9 +1101,12 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
         iconId: p.iconId,
         score: p.score,
         rating: room.mode === '1v1' ? p.rating : undefined,
+        mistakes: p.mistakes,
+        maxMistakes: roomMaxMistakes,
+        isDisqualified: p.disqualified,
         isMe: uid === user.uid,
         isBuzzed: room.currentBuzz?.uid === uid,
-        isLocked: p.lockedOutInCurrentQ,
+        isLocked: p.lockedOutInCurrentQ || p.disqualified,
         isOffline: !p.online,
       };
     });
@@ -1098,6 +1126,11 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
     lockedTitle = 'まもなく開始！';
     lockedSubtitle = `あと ${startCountdownSec} 秒で第1問がスタートします`;
     lockedTone = 'neutral';
+  } else if (myDisqualified) {
+    buzzerMode = 'locked';
+    lockedTitle = '失格（観戦中）';
+    lockedSubtitle = `${roomMaxMistakes}回ミスにより解答権を失いました`;
+    lockedTone = 'danger';
   } else if (isSimultaneous) {
     if (!myMultiBuzz) {
       buzzerMode = 'ready';
@@ -1151,7 +1184,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
   const revealFullReading = room.status === 'question_end' && Boolean(currentLog?.winnerUid);
 
   const header = (
-    <header className="flex items-center justify-between bg-brand-600 px-3 py-2 text-white">
+    <header className="flex shrink-0 items-center justify-between bg-brand-600 px-3 py-2 text-white">
       <button
         type="button"
         onClick={() => navigate('/')}
@@ -1159,7 +1192,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       >
         退出
       </button>
-      <span className="text-xs font-black tracking-wide">
+      <span className="truncate px-2 text-xs font-black tracking-wide">
         {room.mode === '1v1'
           ? 'ランダムマッチ（1v1）'
           : isSimultaneous
@@ -1171,17 +1204,17 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
   );
 
   return (
-    <AppFrame header={header} bodyClassName="h-[calc(100dvh-48px)] justify-between overflow-hidden">
+    <AppFrame header={header} lockViewport bodyClassName="justify-between overflow-hidden">
       {/* 1v1切断カウントダウンバナー */}
       {opponentOfflineLeftSec !== null && (
-        <div className="bg-rose-600 px-3 py-1.5 text-center text-xs font-black text-white tabular-nums">
+        <div className="shrink-0 bg-rose-600 px-3 py-1.5 text-center text-xs font-black text-white tabular-nums">
           相手が切断しました（あと {opponentOfflineLeftSec} 秒で不戦勝）
         </div>
       )}
 
       {/* 3人以上の同時解答受付カウントダウンバナー（正誤・入力内容は伏せたまま表示） */}
       {isSimultaneous && room.status === 'playing' && activeMultiBuzzCount > 0 && (
-        <div className="flex items-center justify-between bg-amber-400 px-3 py-1.5 text-xs font-black text-amber-950">
+        <div className="flex shrink-0 items-center justify-between bg-amber-400 px-3 py-1.5 text-xs font-black text-amber-950">
           <span>同時解答中（{activeMultiBuzzCount}人エントリー・1番押し誤答は-20pt）</span>
           <span className="tabular-nums">
             {multiBuzzLeftSec !== null ? `あと ${multiBuzzLeftSec.toFixed(1)}s` : '集計準備中'}
@@ -1193,12 +1226,12 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
       <PlayerBar players={displayPlayers} mode={room.mode === '1v1' ? '1v1' : 'multi'} />
 
       {/* 中央：カード型問題文エリア ＋ 開始前5秒カウントダウンオーバーレイ */}
-      <div className="relative flex min-h-0 flex-1 flex-col px-3 py-2.5">
+      <div className="relative flex min-h-0 flex-1 flex-col px-3 py-2">
         {currentQuestion ? (
           <QuestionCard
             question={currentQuestion}
-            questionNumber={Math.min(room.currentIndex + 1, room.settings.totalQuestions)}
-            totalQuestions={room.settings.totalQuestions}
+            questionNumber={room.currentIndex + 1}
+            ruleLabel={roomRuleLabel}
             isSuddenDeath={room.isSuddenDeath}
             visibleCharCount={visibleCharCount}
             isPausedByBuzz={!isSimultaneous && room.currentBuzz !== null}
@@ -1214,20 +1247,20 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
         )}
 
         {startCountdownSec !== null && (
-          <div className="pointer-events-none absolute inset-3 flex flex-col items-center justify-center rounded-2xl bg-slate-900/75 text-white backdrop-blur-[2px]">
+          <div className="pointer-events-none absolute inset-2 flex flex-col items-center justify-center rounded-2xl bg-slate-900/75 text-white backdrop-blur-[2px]">
             <p className="text-xs font-bold tracking-widest text-amber-300">READY...</p>
             <p className="mt-1 text-7xl font-black tabular-nums drop-shadow">
               {startCountdownSec}
             </p>
             <p className="mt-2 text-xs font-bold text-slate-200">
-              第1問がまもなく始まります
+              {roomRuleLabel}・第1問スタート！
             </p>
           </div>
         )}
       </div>
 
       {/* 下部：早押しボタン ⇄ 文字パネル＋タイマー */}
-      <div className="px-3 pb-3.5">
+      <div className="shrink-0 px-3 pb-2.5">
         {currentQuestion && (
           <BuzzerAndPanel
             mode={buzzerMode}
