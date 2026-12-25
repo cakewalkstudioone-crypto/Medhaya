@@ -54,6 +54,7 @@ export interface RoundLog {
 export interface UserProfile {
   nickname: string;
   iconId: string;
+  bio: string;
   rating: number;
   wins: number;
   losses: number;
@@ -65,6 +66,19 @@ export interface UserProfile {
   loginStreak: number;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface PublicUserProfile {
+  uid: string;
+  nickname: string;
+  iconId: string;
+  bio: string;
+  rating: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  currentStreak: number;
+  maxStreak: number;
 }
 
 export interface MistakeRecord {
