@@ -4,6 +4,22 @@ export type SoundEffectType = 'buzz' | 'tap' | 'correct' | 'wrong' | 'tick' | 'm
 
 type AudioContextConstructor = typeof AudioContext;
 
+// 文字パネル連続入力時の上昇スケール（C5 → G6）
+const TAP_SCALE_FREQUENCIES = [
+  523.25, // C5
+  587.33, // D5
+  659.25, // E5
+  698.46, // F5
+  783.99, // G5
+  880.0,  // A5
+  987.77, // B5
+  1046.5, // C6
+  1174.66, // D6
+  1318.51, // E6
+  1396.91, // F6
+  1567.98, // G6
+] as const;
+
 function getAudioContextClass(): AudioContextConstructor | null {
   if (typeof window === 'undefined') return null;
   const win = window as Window & {
@@ -33,8 +49,14 @@ function writeMuteState(muted: boolean): void {
 
 class SoundManager {
   private ctx: AudioContext | null = null;
+  private clickNoiseBuffer: AudioBuffer | null = null;
+  private unlocked = false;
   private muted: boolean = readInitialMuteState();
   private listeners: Set<(muted: boolean) => void> = new Set();
+
+  // 楽観的UIでの先行発火後、コールバック側の同一効果音を1回だけ抑制するための期限
+  private suppressNextBuzzUntil = 0;
+  private suppressNextTapUntil = 0;
 
   private ensureContext(): AudioContext | null {
     if (this.ctx) return this.ctx;
@@ -48,16 +70,45 @@ class SoundManager {
     }
   }
 
+  private getClickNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.clickNoiseBuffer && this.clickNoiseBuffer.sampleRate === ctx.sampleRate) {
+      return this.clickNoiseBuffer;
+    }
+    const sampleCount = Math.max(1, Math.floor(ctx.sampleRate * 0.012)); // 12msの極短クリック素材
+    const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+    const channel = buffer.getChannelData(0);
+    for (let i = 0; i < sampleCount; i++) {
+      const decay = Math.pow(1 - i / sampleCount, 3.2);
+      channel[i] = (Math.random() * 2 - 1) * decay;
+    }
+    this.clickNoiseBuffer = buffer;
+    return buffer;
+  }
+
   /**
-   * iOS Safari対策：初回ユーザー操作時に AudioContext.resume() を実行する
+   * iOS Safari対策：画面遷移ボタンや初回操作時に AudioContext.resume()＋極短無音再生で事前アンロックする
    */
   public unlock(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
+
     if (ctx.state === 'suspended') {
       void ctx.resume().catch(() => {
         // 自動再生ポリシーによる拒否時は次の操作で再試行
       });
+    }
+
+    if (!this.unlocked) {
+      try {
+        const silentBuffer = ctx.createBuffer(1, 1, ctx.sampleRate);
+        const src = ctx.createBufferSource();
+        src.buffer = silentBuffer;
+        src.connect(ctx.destination);
+        src.start(0);
+        this.unlocked = true;
+      } catch {
+        // 無視
+      }
     }
   }
 
@@ -86,7 +137,36 @@ class SoundManager {
     };
   }
 
-  public play(effect: SoundEffectType): void {
+  /**
+   * 楽観的UI用：早押しボタンに触れた瞬間に即座に鳴らし、直後のサーバー確定時 play('buzz') の二重再生を防ぐ
+   */
+  public playBuzzOptimistic(): void {
+    this.suppressNextBuzzUntil = performance.now() + 900;
+    this.playInternal('buzz');
+  }
+
+  /**
+   * 楽観的UI用：文字パネル正解タップ時に文字数に応じた上昇音程で即座に鳴らす
+   */
+  public playTapOptimistic(stepIndex: number): void {
+    this.suppressNextTapUntil = performance.now() + 500;
+    this.playInternal('tap', stepIndex);
+  }
+
+  public play(effect: SoundEffectType, stepIndex?: number): void {
+    const nowPerf = performance.now();
+    if (effect === 'buzz' && nowPerf < this.suppressNextBuzzUntil) {
+      this.suppressNextBuzzUntil = 0;
+      return;
+    }
+    if (effect === 'tap' && nowPerf < this.suppressNextTapUntil) {
+      this.suppressNextTapUntil = 0;
+      return;
+    }
+    this.playInternal(effect, stepIndex);
+  }
+
+  private playInternal(effect: SoundEffectType, stepIndex = 0): void {
     if (this.muted) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -100,7 +180,7 @@ class SoundManager {
         this.playBuzz(ctx, now);
         break;
       case 'tap':
-        this.playTap(ctx, now);
+        this.playTap(ctx, now, stepIndex);
         break;
       case 'correct':
         this.playCorrect(ctx, now);
@@ -125,6 +205,7 @@ class SoundManager {
     gainPeak: number,
     type: OscillatorType = 'sine',
     endFrequency?: number,
+    attackSec = 0.005,
   ): void {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -135,7 +216,7 @@ class SoundManager {
     }
 
     gain.gain.setValueAtTime(0.0001, startTime);
-    gain.gain.linearRampToValueAtTime(gainPeak, startTime + 0.01);
+    gain.gain.linearRampToValueAtTime(gainPeak, startTime + Math.min(attackSec, duration * 0.4));
     gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
 
     osc.connect(gain);
@@ -144,15 +225,46 @@ class SoundManager {
     osc.stop(startTime + duration + 0.02);
   }
 
-  /** 早押し「ピコン！」 */
-  private playBuzz(ctx: AudioContext, now: number): void {
-    this.playTone(ctx, 880, now, 0.09, 0.22, 'triangle', 1046.5);
-    this.playTone(ctx, 1318.5, now + 0.055, 0.14, 0.2, 'sine');
+  /** 最初の5msでスイッチの物理感を作る極短打鍵クリック */
+  private playMechanicalClick(ctx: AudioContext, startTime: number, gainPeak = 0.24): void {
+    const src = ctx.createBufferSource();
+    src.buffer = this.getClickNoiseBuffer(ctx);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(2800, startTime);
+    filter.Q.setValueAtTime(1.4, startTime);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(gainPeak, startTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.012);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(startTime);
+
+    // 芯のある硬質アタック
+    this.playTone(ctx, 2600, startTime, 0.011, gainPeak * 0.65, 'triangle', 760, 0.0015);
   }
 
-  /** パネル正解タップの軽いクリック音 */
-  private playTap(ctx: AudioContext, now: number): void {
-    this.playTone(ctx, 680, now, 0.045, 0.14, 'sine', 920);
+  /** 早押し：最初の5msの打鍵クリック ＋ 数ミリ秒ずらした2段階の明るいチャイム */
+  private playBuzz(ctx: AudioContext, now: number): void {
+    this.playMechanicalClick(ctx, now, 0.28);
+    // 1段目チャイム（+3ms）
+    this.playTone(ctx, 987.77, now + 0.003, 0.085, 0.21, 'triangle', 1174.66, 0.003);
+    // 2段目チャイム（+40ms）＋きらめき倍音
+    this.playTone(ctx, 1567.98, now + 0.04, 0.16, 0.2, 'sine', undefined, 0.004);
+    this.playTone(ctx, 3135.96, now + 0.04, 0.09, 0.05, 'sine', undefined, 0.004);
+  }
+
+  /** パネル正解タップ：軽いクリック＋入力文字数に応じて音程上昇 */
+  private playTap(ctx: AudioContext, now: number, stepIndex: number): void {
+    const clampedIdx = Math.max(0, Math.min(TAP_SCALE_FREQUENCIES.length - 1, stepIndex));
+    const baseFreq = TAP_SCALE_FREQUENCIES[clampedIdx];
+    this.playMechanicalClick(ctx, now, 0.14);
+    this.playTone(ctx, baseFreq, now + 0.002, 0.075, 0.16, 'triangle', baseFreq * 1.12, 0.002);
+    this.playTone(ctx, baseFreq * 2, now + 0.002, 0.045, 0.045, 'sine', undefined, 0.002);
   }
 
   /** 正解「ピンポン！」 */
