@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 
 export interface PresetIconDefinition {
   id: string;
@@ -191,6 +191,17 @@ export const PRESET_ICONS: readonly PresetIconDefinition[] = [
 ];
 
 export const DEFAULT_ICON_ID = PRESET_ICONS[0].id;
+export const MAX_CUSTOM_ICON_DATA_URL_LENGTH = 32_000;
+
+const SAFE_CUSTOM_ICON_REGEX = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+export function isCustomAvatarUrl(iconId: string | null | undefined): iconId is string {
+  if (typeof iconId !== 'string') return false;
+  if (iconId.length === 0 || iconId.length > MAX_CUSTOM_ICON_DATA_URL_LENGTH) {
+    return false;
+  }
+  return SAFE_CUSTOM_ICON_REGEX.test(iconId);
+}
 
 export function getPresetIcon(iconId: string | null | undefined): PresetIconDefinition {
   if (!iconId) return PRESET_ICONS[0];
@@ -210,6 +221,26 @@ export const PresetAvatar: React.FC<PresetAvatarProps> = ({
   className = '',
   alt,
 }) => {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [iconId]);
+
+  if (isCustomAvatarUrl(iconId) && !imgFailed) {
+    return (
+      <img
+        src={iconId}
+        width={size}
+        height={size}
+        alt={alt ?? 'カスタムアイコン'}
+        onError={() => setImgFailed(true)}
+        style={{ width: size, height: size }}
+        className={`shrink-0 rounded-full bg-slate-800 object-cover ${className}`}
+      />
+    );
+  }
+
   const icon = getPresetIcon(iconId);
   return (
     <svg
