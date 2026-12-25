@@ -2,6 +2,22 @@
   "rules": {
     ".read": false,
     ".write": false,
+    "presence": {
+      ".read": "auth != null",
+      "$uid": {
+        ".write": "auth != null && auth.uid == $uid",
+        ".validate": "!newData.exists() || (newData.hasChildren(['state', 'nickname', 'iconId', 'rating', 'updatedAt']) && (newData.child('state').val() == 'online' || newData.child('state').val() == 'in_game') && newData.child('nickname').isString() && newData.child('iconId').isString() && newData.child('rating').isNumber() && newData.child('updatedAt').isNumber())"
+      }
+    },
+    "invites": {
+      "$targetUid": {
+        ".read": "auth != null && auth.uid == $targetUid",
+        "$inviteId": {
+          ".write": "auth != null && (auth.uid == $targetUid || (!data.exists() && newData.child('fromUid').val() == auth.uid) || (data.exists() && data.child('fromUid').val() == auth.uid))",
+          ".validate": "!newData.exists() || (newData.hasChildren(['fromUid', 'fromNickname', 'fromIconId', 'fromRating', 'kind', 'status', 'createdAt', 'expiresAt']) && newData.child('fromUid').isString() && newData.child('fromNickname').isString() && newData.child('fromIconId').isString() && newData.child('fromRating').isNumber() && (newData.child('kind').val() == 'ranked_1v1' || newData.child('kind').val() == 'friend_room') && (newData.child('status').val() == 'pending' || newData.child('status').val() == 'accepted' || newData.child('status').val() == 'declined' || newData.child('status').val() == 'expired'))"
+        }
+      }
+    },
     "matchmakingQueue": {
       ".read": "auth != null",
       "$uid": {
