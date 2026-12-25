@@ -7,6 +7,7 @@ interface AppFrameProps {
   header?: React.ReactNode;
   showBottomNav?: boolean;
   bodyClassName?: string;
+  frameClassName?: string;
 }
 
 export const MuteToggleButton: React.FC<{ className?: string }> = ({ className = '' }) => {
@@ -51,10 +52,11 @@ export const AppFrame: React.FC<AppFrameProps> = ({
   header,
   showBottomNav = false,
   bodyClassName = '',
+  frameClassName = 'bg-slate-100',
 }) => {
   return (
     <div
-      className="mx-auto flex min-h-screen w-full max-w-[480px] flex-col bg-slate-100 shadow-frame"
+      className={`mx-auto flex min-h-screen w-full max-w-[480px] flex-col shadow-frame ${frameClassName}`}
       onPointerDown={() => soundManager.unlock()}
     >
       {header}
