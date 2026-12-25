@@ -37,13 +37,118 @@
   }
 }
 
+@keyframes quiz-panel-pop {
+  0% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes quiz-buzz-flash {
+  0% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes quiz-card-shock {
+  0% {
+    box-shadow:
+      0 0 0 3px rgba(245, 158, 11, 0.9),
+      0 0 24px rgba(245, 158, 11, 0.42);
+  }
+  100% {
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+  }
+}
+
 @layer utilities {
-  /* 早押しボタン・文字パネルの連打反応を最速化し、ダブルタップズーム・文字選択を無効化 */
+  /* 早押しボタン・文字パネルの連打反応を最速化し、スマホ特有の引っかかりを消去 */
   .quiz-tap {
     touch-action: manipulation;
     user-select: none;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* 早押しボタン：押下は25msでスパッと沈み、戻りだけ110msで軽くバウンド */
+  .quiz-buzzer-3d {
+    transform: translateY(0);
+    box-shadow:
+      0 7px 0 #b45309,
+      0 12px 24px rgba(217, 119, 6, 0.3);
+    transition:
+      transform 110ms cubic-bezier(0.34, 1.56, 0.64, 1),
+      box-shadow 110ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    will-change: transform;
+  }
+
+  .quiz-buzzer-3d:active,
+  .quiz-buzzer-3d.is-pressed {
+    transform: translateY(7px);
+    box-shadow:
+      0 0 0 #b45309,
+      0 2px 6px rgba(217, 119, 6, 0.2);
+    transition:
+      transform 25ms ease-out,
+      box-shadow 25ms ease-out;
+  }
+
+  /* 文字パネル：物理的なキートップの沈み込み＆バウンド戻り */
+  .quiz-key-3d {
+    transform: translateY(0);
+    box-shadow:
+      0 4px 0 #cbd5e1,
+      0 4px 10px rgba(15, 23, 42, 0.06);
+    transition:
+      transform 105ms cubic-bezier(0.34, 1.56, 0.64, 1),
+      box-shadow 105ms cubic-bezier(0.34, 1.56, 0.64, 1),
+      background-color 60ms ease,
+      border-color 60ms ease;
+    will-change: transform;
+  }
+
+  .quiz-key-3d:active,
+  .quiz-key-3d.is-pressed {
+    transform: translateY(4px);
+    box-shadow:
+      0 0 0 #cbd5e1,
+      0 1px 2px rgba(15, 23, 42, 0.04);
+    transition:
+      transform 20ms ease-out,
+      box-shadow 20ms ease-out;
+  }
+
+  .quiz-key-3d.is-hit {
+    transform: translateY(4px);
+    border-color: #0ea5e9;
+    background-color: #e0f2fe;
+    color: #0369a1;
+    box-shadow:
+      0 0 0 #0284c7,
+      0 0 18px rgba(14, 165, 233, 0.55);
+    transition:
+      transform 20ms ease-out,
+      box-shadow 20ms ease-out;
+  }
+
+  .animate-quiz-panel-pop {
+    animation: quiz-panel-pop 65ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .animate-quiz-buzz-flash {
+    animation: quiz-buzz-flash 110ms ease-out forwards;
+  }
+
+  .animate-quiz-card-shock {
+    animation: quiz-card-shock 240ms ease-out both;
   }
 
   .pb-safe {
