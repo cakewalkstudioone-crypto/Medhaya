@@ -23,6 +23,8 @@ medhaya/
 │   │   │   ├── panelGenerator.test.ts       # (Step 1) パネル生成・判定・CSVパースの単体テスト
 │   │   │   ├── pveEngine.test.ts            # CPU対戦エンジン単体テスト
 │   │   │   └── userAndDate.test.ts          # ユーザー・日付計算単体テスト
+│   │   ├── ankiExport.ts                    # 間違い問題のAnkiエクスポート
+│   │   ├── answerLogs.ts                    # 解答履歴と問題難易度の記録
 │   │   ├── authErrors.ts                    # 認証エラーメッセージ変換
 │   │   ├── csvFormatter.ts                  # (Step 4) RFC4180準拠CSV 1行生成・エスケープ
 │   │   ├── elo.ts                           # (Step 5) Eloレーティング計算
@@ -36,6 +38,7 @@ medhaya/
 │   │   ├── pveEngine.ts                     # (Step 3) CPU反応位置・誤答確率シミュレーション
 │   │   ├── questionLoader.ts                # (Step 1) 直接fetch・localStorageキャッシュ・フォールバック
 │   │   ├── questionParser.ts                # (Step 1) BOM除去・RFC4180パース・文字種判定・行検証
+│   │   ├── questionReports.ts               # 問題の修正提案
 │   │   ├── roomService.ts                   # (Step 5) ルーム管理・runTransaction先着判定・切断処理
 │   │   ├── sampleQuestions.ts               # (Step 1) 通信障害・キャッシュ欠損時の最小内蔵サンプル
 │   │   ├── soundManager.ts                  # (Step 1) Web Audio API合成SE・iOS Safari対応・ミュート永続化
@@ -71,6 +74,7 @@ medhaya/
 │   │   ├── ProposePage.tsx                  # (Step 4) #/propose
 │   │   ├── PveGamePage.tsx                  # (Step 3) #/pve
 │   │   ├── ResetPasswordPage.tsx            # (Step 2) #/reset-password
+│   │   ├── RevengeStreakPage.tsx
 │   │   ├── RoomLobbyPage.tsx                # (Step 5) #/room/:roomId
 │   │   └── SignupPage.tsx                   # (Step 2) #/signup
 │   ├── App.tsx                              # (Step 1: 動作検証シェル → Step 2以降: ルーティング統合)
@@ -79,6 +83,7 @@ medhaya/
 │   └── vite-env.d.ts                        # (Step 1) Vite型参照
 ├── database.rules.json                      # (Step 2) RTDBセキュリティルール
 ├── firestore.rules                          # (Step 2) Firestoreセキュリティルール
+├── package-lock.json
 ├── index.html                               # (Step 1) エントリHTML（相対パスfavicon）
 ├── package.json                             # (Step 1) 依存関係・スクリプト定義
 ├── postcss.config.js                        # (Step 1) PostCSS設定
