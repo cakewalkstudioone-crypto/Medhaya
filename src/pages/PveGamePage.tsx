@@ -29,7 +29,7 @@ import {
   WAIT_AFTER_FULL_TEXT_MS,
 } from '../lib/gameConfig';
 import { recordMistake } from '../lib/mistakes';
-import { evaluatePanelInput } from '../lib/panelGenerator';
+import { evaluateGodBuzz, evaluatePanelInput } from '../lib/panelGenerator';
 import {
   calculateAverageCorrectBuzzChar,
   CPU_PLAYER_ID,
@@ -261,16 +261,19 @@ export const PveGamePage: React.FC = () => {
       });
   }, [cpuProfile, cpuScore, isSuddenDeath, myScore, roundLogs, stage, user]);
 
-  const showTransientOverlay = useCallback((nextOverlay: QuestionFeedbackOverlay, durationMs = 850) => {
-    if (overlayTimerRef.current !== null) {
-      window.clearTimeout(overlayTimerRef.current);
-    }
-    setOverlay(nextOverlay);
-    overlayTimerRef.current = window.setTimeout(() => {
-      setOverlay(null);
-      overlayTimerRef.current = null;
-    }, durationMs);
-  }, []);
+  const showTransientOverlay = useCallback(
+    (nextOverlay: QuestionFeedbackOverlay, durationMs = 850) => {
+      if (overlayTimerRef.current !== null) {
+        window.clearTimeout(overlayTimerRef.current);
+      }
+      setOverlay(nextOverlay);
+      overlayTimerRef.current = window.setTimeout(() => {
+        setOverlay(null);
+        overlayTimerRef.current = null;
+      }, durationMs);
+    },
+    [],
+  );
 
   const persistMistakeSafe = useCallback(
     (question: Question, reason: 'wrong' | 'timeout' | 'outbuzzed', wrongAnswer?: string) => {
@@ -487,14 +490,25 @@ export const PveGamePage: React.FC = () => {
               result: 'correct',
             });
             persistMistakeSafe(question, 'outbuzzed', '押し負け');
+
+            const godEval = evaluateGodBuzz(question, buzzedAtChar);
+            const cpuLabel = CPU_SPEED_PROFILES[cpuSpeed].label;
             showTransientOverlay(
-              { type: 'correct', label: `${CPU_SPEED_PROFILES[cpuSpeed].label}CPU 正解！` },
-              750,
+              {
+                type: 'correct',
+                label:
+                  godEval.isGodBuzz && godEval.label
+                    ? `⚡ ${cpuLabel}CPU ${godEval.label}！`
+                    : `${cpuLabel}CPU 正解！`,
+              },
+              godEval.isGodBuzz ? 1050 : 750,
             );
             finishRound(
               question,
               CPU_PLAYER_ID,
-              `CPU（${CPU_SPEED_PROFILES[cpuSpeed].label}）が${buzzedAtChar}文字目で正解！（+${CORRECT_SCORE}pt）`,
+              godEval.isGodBuzz && godEval.label
+                ? `⚡${godEval.label}！ CPU（${cpuLabel}）が${buzzedAtChar}文字目で正解！（+${CORRECT_SCORE}pt）`
+                : `CPU（${cpuLabel}）が${buzzedAtChar}文字目で正解！（+${CORRECT_SCORE}pt）`,
               true,
             );
             return;
@@ -710,11 +724,24 @@ export const PveGamePage: React.FC = () => {
           result: 'correct',
         });
 
-        showTransientOverlay({ type: 'correct', label: `正解！ +${CORRECT_SCORE}pt` }, 750);
+        const godEval = evaluateGodBuzz(currentQuestion, buzzChar);
+        const nickname = profile?.nickname ?? 'あなた';
+        showTransientOverlay(
+          {
+            type: 'correct',
+            label:
+              godEval.isGodBuzz && godEval.label
+                ? `⚡ ${godEval.label}！ +${CORRECT_SCORE}pt`
+                : `正解！ +${CORRECT_SCORE}pt`,
+          },
+          godEval.isGodBuzz ? 1150 : 750,
+        );
         finishRound(
           currentQuestion,
           user.uid,
-          `${profile?.nickname ?? 'あなた'} が${buzzChar}文字目で正解！（+${CORRECT_SCORE}pt）`,
+          godEval.isGodBuzz && godEval.label
+            ? `⚡${godEval.label}！ ${nickname} が${buzzChar}文字目で正解！（+${CORRECT_SCORE}pt）`
+            : `${nickname} が${buzzChar}文字目で正解！（+${CORRECT_SCORE}pt）`,
           true,
         );
         return;
