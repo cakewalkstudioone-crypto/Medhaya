@@ -49,6 +49,64 @@ service cloud.firestore {
           && request.resource.data.lastMistakenAt is number
           && request.resource.data.isMastered is bool;
       }
+
+      // ユーザーごとの正誤・押下位置ログ（本人のみ読み書き可）
+      match /answerLogs/{logId} {
+        allow read, delete: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && request.resource.data.questionId is string
+          && request.resource.data.questionId.size() > 0
+          && request.resource.data.category is string
+          && request.resource.data.mode in ['online_1v1', 'online_multi', 'pve', 'revenge']
+          && request.resource.data.outcome in ['correct', 'wrong', 'timeout', 'outbuzzed', 'through']
+          && (request.resource.data.buzzCharIndex == null || request.resource.data.buzzCharIndex is number)
+          && request.resource.data.questionLength is number
+          && request.resource.data.isGodBuzz is bool
+          && request.resource.data.wrongAnswer is string
+          && request.resource.data.createdAt is number;
+      }
+    }
+
+    // 問題ごとの正誤・誤答統計（引っ掛かり・難問マーク用）
+    match /questionStats/{questionId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn()
+        && request.resource.data.questionId == questionId
+        && request.resource.data.attempts is number
+        && request.resource.data.attempts >= 1
+        && request.resource.data.correctCount is number
+        && request.resource.data.correctCount >= 0
+        && request.resource.data.wrongCount is number
+        && request.resource.data.wrongCount >= 0
+        && request.resource.data.timeoutCount is number
+        && request.resource.data.timeoutCount >= 0
+        && request.resource.data.throughCount is number
+        && request.resource.data.throughCount >= 0
+        && request.resource.data.totalCorrectBuzzChar is number
+        && request.resource.data.totalCorrectBuzzChar >= 0
+        && request.resource.data.updatedAt is number;
+      allow delete: if isAdmin();
+    }
+
+    // 1タップ誤植・別解報告（ログインユーザーはcreateのみ、管理者はread/update/delete可）
+    match /questionReports/{reportId} {
+      allow create: if isSignedIn()
+        && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.reporterNickname is string
+        && request.resource.data.questionId is string
+        && request.resource.data.questionId.size() > 0
+        && request.resource.data.category is string
+        && request.resource.data.questionText is string
+        && request.resource.data.displayAnswer is string
+        && request.resource.data.answerReading is string
+        && request.resource.data.reason in ['typo_or_alias', 'typo', 'alias', 'explanation', 'other']
+        && request.resource.data.note is string
+        && request.resource.data.status == 'open'
+        && request.resource.data.createdAt is number;
+
+      allow read, delete: if isAdmin();
+      allow update: if isAdmin()
+        && request.resource.data.status in ['open', 'resolved', 'dismissed'];
     }
 
     // 問題提案（ログインユーザーはcreateのみ、管理者はread/update/delete可）
