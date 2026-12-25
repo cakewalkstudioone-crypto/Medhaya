@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { evaluateQuestionBadge, useQuestionStats } from '../../lib/answerLogs';
 import { splitQuestionWithTrigger } from '../../lib/panelGenerator';
 import type { Question } from '../../types/quiz';
 
@@ -40,6 +41,10 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
   overlay,
   throughRemainingSec,
 }) => {
+  const questionStats = useQuestionStats();
+  const stat = questionStats.get(question.id);
+  const difficultyBadge = evaluateQuestionBadge(stat);
+
   const [buzzFlashSeq, setBuzzFlashSeq] = useState<number>(0);
   const lastFlashAtRef = useRef<number>(0);
   const prevPausedRef = useRef<boolean>(isPausedByBuzz);
@@ -88,9 +93,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
           ? 'min-h-[224px] flex-1 border-slate-200'
           : 'h-[224px] shrink-0 sm:h-[244px]'
       } ${
-        isPausedByBuzz && !showAnswer
-          ? 'border-amber-400'
-          : 'border-slate-200'
+        isPausedByBuzz && !showAnswer ? 'border-amber-400' : 'border-slate-200'
       } ${buzzFlashSeq > 0 ? 'animate-quiz-card-shock' : ''}`}
     >
       {/* 早押し瞬間の極短フラッシュ（110ms以内） */}
@@ -107,9 +110,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
         <div className="flex flex-wrap items-center gap-1.5">
           <span
             className={`rounded-md px-2.5 py-0.5 text-xs font-black tabular-nums ${
-              isSuddenDeath
-                ? 'bg-rose-600 text-white'
-                : 'bg-brand-600 text-white'
+              isSuddenDeath ? 'bg-rose-600 text-white' : 'bg-brand-600 text-white'
             }`}
           >
             {isSuddenDeath ? 'サドンデス' : `Q.${questionNumber} / ${totalQuestions}`}
@@ -120,15 +121,23 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
           <span className="rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-700">
             {question.examType}
           </span>
+          {difficultyBadge && (
+            <span
+              className={`rounded-md px-2 py-0.5 text-[10px] font-black ${difficultyBadge.badgeClass}`}
+            >
+              {difficultyBadge.type === 'tricky' ? '⚠ ' : '🔥 '}
+              {difficultyBadge.label}
+            </span>
+          )}
         </div>
 
         {!showAnswer && isFullTextVisible && throughRemainingSec != null && (
-          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-black text-slate-600 tabular-nums">
+          <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-black text-slate-600 tabular-nums">
             残り {throughRemainingSec.toFixed(1)}s
           </span>
         )}
         {!showAnswer && isPausedByBuzz && (
-          <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-black text-amber-800">
+          <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-black text-amber-800">
             STOP ({clampedCount}文字)
           </span>
         )}
@@ -173,6 +182,16 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
             </p>
           )}
           <p className="mt-1.5 text-xs leading-relaxed text-slate-700">{question.explanation}</p>
+          {stat && stat.attempts >= 2 && (
+            <p className="mt-1.5 text-[10px] font-bold text-slate-500 tabular-nums">
+              全体実績：正答率 {Math.round((stat.correctCount / stat.attempts) * 100)}% ・ 誤答率{' '}
+              {Math.round((stat.wrongCount / stat.attempts) * 100)}%
+              {stat.correctCount > 0
+                ? ` ・ 平均正解 ${(stat.totalCorrectBuzzChar / stat.correctCount).toFixed(1)}文字`
+                : ''}
+              （{stat.attempts}回）
+            </p>
+          )}
         </div>
       )}
 
