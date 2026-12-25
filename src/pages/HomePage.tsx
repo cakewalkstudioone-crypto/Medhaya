@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { PresetAvatar } from '../components/icons/PresetIcons';
 import { AppFrame, MuteToggleButton } from '../components/layout/AppFrame';
@@ -8,21 +8,11 @@ import {
   getRankByRating,
   MAX_MULTI_PLAYERS,
   ONE_V_ONE_WIN_SCORE,
-  RANK_TIERS,
 } from '../lib/gameConfig';
 import { refreshQuestionsInBackground } from '../lib/questionLoader';
-import { createAvatarDataUrl, updateUserIcon } from '../lib/userProfile';
 
 export const HomePage: React.FC = () => {
-  const { user, profile, touchLoginHistory } = useAuth();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const [optimisticIconId, setOptimisticIconId] = useState<string | null>(null);
-  const [uploadingAvatar, setUploadingAvatar] = useState<boolean>(false);
-  const [avatarNotice, setAvatarNotice] = useState<{
-    type: 'ok' | 'error';
-    text: string;
-  } | null>(null);
+  const { profile, touchLoginHistory } = useAuth();
 
   // ホーム画面表示時にJSTログイン履歴の確認・更新＆CSVバックグラウンド更新を行う
   useEffect(() => {
@@ -30,113 +20,65 @@ export const HomePage: React.FC = () => {
     refreshQuestionsInBackground();
   }, [touchLoginHistory]);
 
-  // Firestoreから最新iconIdが届いたら一時表示を解除
-  useEffect(() => {
-    if (profile?.iconId && optimisticIconId && profile.iconId === optimisticIconId) {
-      setOptimisticIconId(null);
-    }
-  }, [optimisticIconId, profile?.iconId]);
-
-  // 通知バナーを数秒で自動非表示
-  useEffect(() => {
-    if (!avatarNotice) return;
-    const timer = window.setTimeout(() => setAvatarNotice(null), 3200);
-    return () => window.clearTimeout(timer);
-  }, [avatarNotice]);
-
   if (!profile) return null;
 
-  const displayIconId = optimisticIconId ?? profile.iconId;
-
-  const handleOpenAvatarPicker = (e: React.MouseEvent<HTMLButtonElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (uploadingAvatar) return;
-    fileInputRef.current?.click();
-  };
-
-  const handleAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !user) return;
-
-    setUploadingAvatar(true);
-    setAvatarNotice(null);
-    try {
-      const dataUrl = await createAvatarDataUrl(file);
-      const saved = await updateUserIcon(user.uid, dataUrl);
-      setOptimisticIconId(saved);
-      setAvatarNotice({ type: 'ok', text: 'アイコン画像を更新しました' });
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'アイコン画像の更新に失敗しました。';
-      setAvatarNotice({ type: 'error', text: msg });
-    } finally {
-      setUploadingAvatar(false);
-    }
-  };
-
   const rank = getRankByRating(profile.rating);
-  const rankIndex = RANK_TIERS.findIndex((tier) => tier.label === rank.label);
-  const nextRank =
-    rankIndex >= 0 && rankIndex + 1 < RANK_TIERS.length
-      ? RANK_TIERS[rankIndex + 1]
-      : null;
-
-  const rankProgressPercent = nextRank
-    ? Math.max(
-        4,
-        Math.min(
-          100,
-          Math.round(
-            ((profile.rating - rank.minRating) /
-              Math.max(1, nextRank.minRating - rank.minRating)) *
-              100,
-          ),
-        ),
-      )
-    : 100;
-  const ratingToNextRank = nextRank
-    ? Math.max(0, nextRank.minRating - profile.rating)
-    : 0;
-
-  const totalMatches = profile.wins + profile.losses + profile.draws;
-  const winRate =
-    totalMatches > 0 ? Math.round((profile.wins / totalMatches) * 100) : null;
 
   const header = (
-    <header className="sticky top-0 z-20 border-b border-cyan-400/15 bg-[#060e20]/85 px-4 py-3 backdrop-blur-md">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400 via-sky-500 to-blue-600 text-white shadow-[0_0_16px_rgba(34,211,238,0.45)] ring-1 ring-cyan-200/40">
+    <header className="sticky top-0 z-20 bg-[#f8fafd]/85 px-4 pb-2 pt-3 backdrop-blur-md">
+      <div className="flex items-center justify-between gap-2.5">
+        {/* 左：角丸白カードのプロフィール表示 */}
+        <Link
+          to="/profile"
+          className="quiz-tap flex min-w-0 items-center gap-2.5 rounded-2xl border border-slate-200/80 bg-white py-1.5 pl-2 pr-3 shadow-[0_4px_14px_-6px_rgba(15,23,42,0.12)] transition active:scale-[0.98] active:bg-slate-50"
+        >
+          <div className="relative shrink-0">
+            <PresetAvatar
+              iconId={profile.iconId}
+              size={36}
+              className="ring-2 ring-slate-100"
+            />
+            <span
+              className={`absolute -bottom-0.5 -right-0.5 rounded px-1 py-0.5 text-[9px] font-black leading-none ring-2 ring-white ${rank.badgeColor} ${rank.textColor}`}
+            >
+              {rank.label}
+            </span>
+          </div>
+
+          <div className="min-w-0">
+            <p className="max-w-[140px] truncate text-xs font-black leading-tight text-slate-800">
+              {profile.nickname}
+            </p>
+            <div className="mt-0.5 flex items-center gap-1.5 text-[10px] font-bold tabular-nums text-slate-500">
+              <span>R {profile.rating}</span>
+              <span className="text-slate-300">·</span>
+              <span className="text-orange-500">🔥{profile.loginStreak}日</span>
+            </div>
+          </div>
+        </Link>
+
+        {/* 右：音量・設定の細線アイコン */}
+        <div className="flex shrink-0 items-center gap-2">
+          <MuteToggleButton className="border border-slate-200/80 bg-white text-slate-600 shadow-[0_4px_12px_-6px_rgba(15,23,42,0.12)] active:bg-slate-100" />
+          <Link
+            to="/profile"
+            aria-label="プロフィール・設定"
+            title="プロフィール・設定"
+            className="quiz-tap flex h-9 w-9 items-center justify-center rounded-full border border-slate-200/80 bg-white text-slate-600 shadow-[0_4px_12px_-6px_rgba(15,23,42,0.12)] transition active:bg-slate-100"
+          >
             <svg
               viewBox="0 0 24 24"
-              className="h-5 w-5"
+              className="h-[18px] w-[18px]"
               fill="none"
               stroke="currentColor"
-              strokeWidth="2.5"
+              strokeWidth="1.8"
               strokeLinecap="round"
               strokeLinejoin="round"
             >
-              <path d="M3 12h4l2.5-6 4 12 2.5-6H21" />
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
             </svg>
-          </span>
-          <div>
-            <h1 className="text-base font-black leading-none tracking-tight text-white">
-              {APP_CONFIG.APP_NAME}
-            </h1>
-            <p className="mt-0.5 text-[10px] font-bold tracking-wider text-cyan-300/75">
-              {APP_CONFIG.APP_SUBTITLE}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-1 text-[11px] font-black text-amber-300 ring-1 ring-amber-400/35 tabular-nums shadow-[0_0_12px_rgba(251,191,36,0.18)]">
-            <span aria-hidden="true">🔥</span>
-            {profile.loginStreak}日
-          </span>
-          <MuteToggleButton className="bg-white/10 text-cyan-100 ring-1 ring-white/15 active:bg-white/20" />
+          </Link>
         </div>
       </div>
     </header>
@@ -146,350 +88,204 @@ export const HomePage: React.FC = () => {
     <AppFrame
       header={header}
       showBottomNav
-      frameClassName="bg-[#050b18] text-slate-100"
-      bodyClassName="relative overflow-hidden gap-4 px-4 py-4"
+      frameClassName="bg-[#f8fafd]"
+      bodyClassName="gap-6 bg-gradient-to-b from-[#f8fafd] via-[#f4f8fc] to-[#edf3fa] px-4 pb-6 pt-3"
     >
-      {/* 背景アンビエント・グロー */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute -top-24 left-1/2 h-64 w-80 -translate-x-1/2 rounded-full bg-cyan-500/15 blur-3xl"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute bottom-16 -right-20 h-60 w-60 rounded-full bg-blue-600/15 blur-3xl"
-      />
-
-      {/* 非表示ファイル入力（アイコン画像アップロード用） */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/jpeg,image/png,image/webp,image/*"
-        className="hidden"
-        onChange={handleAvatarFileChange}
-      />
-
-      {avatarNotice && (
-        <div
-          className={`relative z-10 rounded-xl px-3.5 py-2 text-xs font-bold backdrop-blur-md ${
-            avatarNotice.type === 'ok'
-              ? 'bg-emerald-500/15 text-emerald-200 ring-1 ring-emerald-400/40'
-              : 'bg-rose-500/15 text-rose-200 ring-1 ring-rose-400/40'
-          }`}
-        >
-          {avatarNotice.text}
-        </div>
-      )}
-
-      {/* プレイヤー・ライセンスカード */}
-      <Link
-        to="/profile"
-        className="quiz-tap relative z-10 overflow-hidden rounded-2xl bg-gradient-to-br from-[#0e1d3b]/95 via-[#0a152e]/95 to-[#081024]/95 p-4 text-white shadow-[0_12px_36px_rgba(0,0,0,0.45),0_0_24px_rgba(34,211,238,0.12)] ring-1 ring-cyan-400/30 transition active:scale-[0.99]"
-      >
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-cyan-300/70 to-transparent"
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -right-10 -top-10 h-36 w-36 rounded-full bg-cyan-400/20 blur-2xl"
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -bottom-12 -left-8 h-32 w-32 rounded-full bg-blue-500/20 blur-2xl"
-        />
-
-        <div className="relative flex items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3.5">
-            <div className="relative shrink-0">
-              <PresetAvatar
-                iconId={displayIconId}
-                size={54}
-                className="ring-2 ring-cyan-400/70 shadow-[0_0_16px_rgba(34,211,238,0.35)]"
-              />
-              {/* ランクバッジ */}
-              <span
-                className={`absolute -left-1 -top-1 rounded-md px-1.5 py-0.5 text-[10px] font-black leading-none shadow-md ring-1 ring-white/30 ${rank.badgeColor} ${rank.textColor}`}
-              >
-                {rank.label}
-              </span>
-              {/* 画像アップロード用カメラボタン */}
-              <button
-                type="button"
-                onClick={handleOpenAvatarPicker}
-                disabled={uploadingAvatar}
-                aria-label="アイコン画像をアップロード"
-                title="アイコン画像を変更"
-                className="quiz-tap absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full bg-cyan-400 text-slate-950 shadow-[0_0_10px_rgba(34,211,238,0.75)] ring-2 ring-[#0a152e] transition active:scale-90 disabled:opacity-60"
-              >
-                {uploadingAvatar ? (
-                  <span className="h-3 w-3 animate-spin rounded-full border-2 border-slate-950 border-t-transparent" />
-                ) : (
-                  <svg
-                    viewBox="0 0 24 24"
-                    className="h-3.5 w-3.5"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-                    <circle cx="12" cy="13" r="4" />
-                  </svg>
-                )}
-              </button>
-            </div>
-
-            <div className="min-w-0">
-              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-cyan-300/85">
-                Medical Quizzer
-              </p>
-              <p className="mt-0.5 truncate text-base font-black leading-tight text-white">
-                {profile.nickname}
-              </p>
-              <p className="mt-0.5 text-[10px] font-medium text-slate-400">
-                📷 アイコン変更 / タップで詳細
-              </p>
-            </div>
-          </div>
-
-          <div className="shrink-0 text-right">
-            <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-cyan-300/70">
-              Rating
-            </p>
-            <p className="mt-0.5 bg-gradient-to-b from-white to-cyan-200 bg-clip-text text-3xl font-black leading-none tracking-tight text-transparent tabular-nums">
-              {profile.rating}
-            </p>
-          </div>
-        </div>
-
-        {/* 次のランクまでのネオン進捗バー */}
-        <div className="relative mt-4">
-          <div className="flex items-center justify-between text-[10px] font-bold text-slate-300">
-            <span className="tracking-wider">RANK {rank.label}</span>
-            <span className="tabular-nums text-cyan-300">
-              {nextRank
-                ? `NEXT ${nextRank.label} まであと ${ratingToNextRank}`
-                : '最高ランク到達！'}
-            </span>
-          </div>
-          <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-900/90 ring-1 ring-white/10">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-blue-500 via-cyan-400 to-teal-300 shadow-[0_0_12px_rgba(34,211,238,0.8)] transition-all duration-500"
-              style={{ width: `${rankProgressPercent}%` }}
-            />
-          </div>
-        </div>
-
-        {/* 戦績サマリー */}
-        <div className="relative mt-3.5 grid grid-cols-3 gap-2 rounded-xl bg-white/[0.04] px-2 py-2.5 text-center ring-1 ring-white/10 backdrop-blur-sm">
-          <div>
-            <p className="text-[10px] font-bold text-slate-400">戦績</p>
-            <p className="mt-0.5 text-xs font-black tabular-nums text-white">
-              {profile.wins}勝 {profile.losses}敗
-            </p>
-          </div>
-          <div className="border-x border-white/10">
-            <p className="text-[10px] font-bold text-slate-400">勝率</p>
-            <p className="mt-0.5 text-xs font-black tabular-nums text-white">
-              {winRate !== null ? `${winRate}%` : '—'}
-            </p>
-          </div>
-          <div>
-            <p className="text-[10px] font-bold text-slate-400">連勝</p>
-            <p className="mt-0.5 text-xs font-black tabular-nums text-cyan-300">
-              {profile.currentStreak}連勝
-            </p>
-          </div>
-        </div>
-      </Link>
-
-      {/* メイン対戦ランチャー */}
-      <section className="relative z-10 flex flex-col gap-3">
-        <div className="flex items-center justify-between px-0.5">
-          <h2 className="text-xs font-black tracking-wider text-cyan-200/80">
-            BATTLE MODE
-          </h2>
-          <span className="text-[11px] font-bold text-slate-400">
-            4択パネル早押し
-          </span>
-        </div>
-
-        {/* ヒーローカード：ランダムマッチ 1v1 */}
-        <Link
-          to="/matchmaking"
-          className="quiz-tap group relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#0d47a1] via-[#0284c7] to-[#06b6d4] p-5 text-white shadow-[0_10px_30px_rgba(6,182,212,0.32)] ring-1 ring-cyan-300/60 transition active:scale-[0.99]"
-        >
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/80 to-transparent"
-          />
+      {/* 中央ロゴエリア */}
+      <section className="flex flex-col items-center pt-2 text-center">
+        {/* 聴診器＋早押しボタンのラインロゴ */}
+        <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-slate-200/80 bg-white shadow-[0_8px_24px_-10px_rgba(37,99,235,0.22)]">
           <svg
-            aria-hidden="true"
-            viewBox="0 0 320 80"
-            className="pointer-events-none absolute -bottom-1 right-0 h-20 w-64 text-cyan-100/20"
+            viewBox="0 0 56 56"
+            className="h-11 w-11"
             fill="none"
-            stroke="currentColor"
-            strokeWidth="3"
             strokeLinecap="round"
             strokeLinejoin="round"
           >
-            <path d="M0 48h72l14-26 18 46 16-34 12 14h62l14-30 16 50 14-20h82" />
+            {/* 聴診器パーツ */}
+            <path
+              d="M11 12v10a9 9 0 0 0 18 0V12"
+              stroke="#1e3a8a"
+              strokeWidth="2.1"
+            />
+            <line x1="9" y1="12" x2="13" y2="12" stroke="#1e3a8a" strokeWidth="2.1" />
+            <line x1="27" y1="12" x2="31" y2="12" stroke="#1e3a8a" strokeWidth="2.1" />
+            <path
+              d="M20 31v7a9.5 9.5 0 0 0 19 0v-2"
+              stroke="#1e3a8a"
+              strokeWidth="2.1"
+            />
+            {/* 早押しボタンパーツ */}
+            <path
+              d="M32.5 34.5h13a1.5 1.5 0 0 1 1.5 1.5v1a2 2 0 0 1-2 2H33a2 2 0 0 1-2-2v-1a1.5 1.5 0 0 1 1.5-1.5z"
+              stroke="#0284c7"
+              strokeWidth="2"
+            />
+            <path
+              d="M34 34.5a5 5 0 0 1 10 0"
+              stroke="#0284c7"
+              strokeWidth="2"
+            />
+            {/* 早押し発光ライン */}
+            <line x1="39" y1="21.5" x2="39" y2="25" stroke="#38bdf8" strokeWidth="2" />
+            <line x1="32.5" y1="24" x2="34.8" y2="26.3" stroke="#38bdf8" strokeWidth="2" />
+            <line x1="45.5" y1="24" x2="43.2" y2="26.3" stroke="#38bdf8" strokeWidth="2" />
           </svg>
-
-          <div className="relative flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-950/35 px-2.5 py-0.5 text-[10px] font-black tracking-wider text-cyan-100 ring-1 ring-white/25 backdrop-blur-sm">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-300 shadow-[0_0_8px_#6ee7b7]" />
-                ONLINE · 1v1 RATE
-              </span>
-              <p className="mt-2.5 text-xl font-black tracking-tight text-white drop-shadow-sm">
-                ランダムマッチ
-              </p>
-              <p className="mt-1 text-xs font-medium text-cyan-50/90">
-                {ONE_V_ONE_WIN_SCORE}pt先取のレート戦・過疎時も全帯域で即マッチ
-              </p>
-            </div>
-
-            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-white/15 text-white shadow-[0_0_20px_rgba(255,255,255,0.25)] ring-1 ring-white/35 backdrop-blur-sm">
-              <svg
-                viewBox="0 0 24 24"
-                className="h-6 w-6"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M13 2L3 14h8l-1 8 10-12h-8l1-8z" />
-              </svg>
-            </span>
-          </div>
-        </Link>
-
-        {/* 2カラム・グラスタイル：フレンド対戦 & ひとりで練習（PvE） */}
-        <div className="grid grid-cols-2 gap-3">
-          <Link
-            to="/room/new"
-            className="quiz-tap relative flex flex-col justify-between overflow-hidden rounded-2xl border border-emerald-400/25 bg-white/[0.04] p-4 shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md transition active:scale-[0.98] active:bg-white/[0.08]"
-          >
-            <div
-              aria-hidden="true"
-              className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-emerald-400 via-teal-300 to-cyan-400"
-            />
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute -right-6 -top-6 h-20 w-20 rounded-full bg-emerald-400/15 blur-xl"
-            />
-
-            <div className="relative flex items-center justify-between pt-0.5">
-              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-400/15 text-emerald-300 ring-1 ring-emerald-400/35">
-                <svg
-                  viewBox="0 0 24 24"
-                  className="h-5 w-5"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                  <circle cx="9" cy="7" r="4" />
-                  <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-                  <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-                </svg>
-              </span>
-              <span className="rounded-full bg-emerald-400/15 px-2 py-0.5 text-[10px] font-black text-emerald-300 ring-1 ring-emerald-400/30">
-                2〜{MAX_MULTI_PLAYERS}人
-              </span>
-            </div>
-
-            <div className="relative mt-4">
-              <p className="text-sm font-black tracking-tight text-white">
-                フレンド対戦
-              </p>
-              <p className="mt-0.5 text-[11px] font-medium leading-snug text-slate-400">
-                招待URLで合流・最大{MAX_MULTI_PLAYERS}人＆問題数自由
-              </p>
-            </div>
-          </Link>
-
-          <Link
-            to="/pve"
-            className="quiz-tap relative flex flex-col justify-between overflow-hidden rounded-2xl border border-amber-400/25 bg-white/[0.04] p-4 shadow-[0_8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md transition active:scale-[0.98] active:bg-white/[0.08]"
-          >
-            <div
-              aria-hidden="true"
-              className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-amber-400 via-orange-400 to-yellow-300"
-            />
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute -right-6 -top-6 h-20 w-20 rounded-full bg-amber-400/15 blur-xl"
-            />
-
-            <div className="relative flex items-center justify-between pt-0.5">
-              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-400/15 text-amber-300 ring-1 ring-amber-400/35">
-                <svg
-                  viewBox="0 0 24 24"
-                  className="h-5 w-5"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M22 10v6M2 10l10-5 10 5-10 5z" />
-                  <path d="M6 12v5c3 3 9 3 12 0v-5" />
-                </svg>
-              </span>
-              <span className="rounded-full bg-amber-400/15 px-2 py-0.5 text-[10px] font-black text-amber-300 ring-1 ring-amber-400/30">
-                レート対応
-              </span>
-            </div>
-
-            <div className="relative mt-4">
-              <p className="text-sm font-black tracking-tight text-white">
-                ひとりで練習
-              </p>
-              <p className="mt-0.5 text-[11px] font-medium leading-snug text-slate-400">
-                研修医・教授はランク集計対象
-              </p>
-            </div>
-          </Link>
         </div>
+
+        <h1 className="mt-3.5 text-[28px] font-black leading-none tracking-tight text-slate-900">
+          {APP_CONFIG.APP_NAME}
+        </h1>
+        <p className="mt-1.5 text-xs font-bold tracking-[0.14em] text-slate-500">
+          {APP_CONFIG.APP_SUBTITLE}
+        </p>
+        <span className="mt-2.5 inline-flex items-center rounded-full border border-sky-200/90 bg-white/90 px-3.5 py-1 text-[11px] font-bold tracking-wider text-sky-700 shadow-[0_2px_8px_-4px_rgba(2,132,199,0.2)]">
+          CBT・国試対策
+        </span>
       </section>
 
-      {/* クイック復習バナー */}
-      <Link
-        to="/mistakes"
-        className="quiz-tap relative z-10 flex items-center justify-between rounded-2xl border border-rose-400/20 bg-white/[0.04] px-4 py-3.5 shadow-[0_6px_20px_rgba(0,0,0,0.3)] backdrop-blur-md transition active:bg-white/[0.08]"
-      >
-        <div className="flex items-center gap-3">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-300 ring-1 ring-rose-400/35">
+      {/* メインボタン：縦3枚の角丸グラデーションカード */}
+      <section className="flex flex-col gap-3.5">
+        {/* 1. コーラルオレンジ：ランダムマッチ (1v1) */}
+        <Link
+          to="/matchmaking"
+          className="quiz-tap group relative flex items-center justify-between overflow-hidden rounded-[22px] bg-gradient-to-br from-[#ff6b57] via-[#ff7e54] to-[#ff9f5a] px-5 py-5 text-white shadow-[0_14px_28px_-12px_rgba(255,107,87,0.62)] transition active:scale-[0.985]"
+        >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -right-6 -top-8 h-32 w-32 rounded-full bg-white/15 blur-2xl"
+          />
+
+          <div className="relative min-w-0 pr-3">
+            <span className="inline-flex items-center rounded-md bg-white/20 px-2 py-0.5 text-[10px] font-extrabold tracking-[0.16em] text-white backdrop-blur-sm">
+              RANKED
+            </span>
+            <p className="mt-2 text-[19px] font-black leading-tight tracking-tight">
+              ランダムマッチ (1v1)
+            </p>
+            <p className="mt-1 truncate text-xs font-medium text-white/90">
+              {ONE_V_ONE_WIN_SCORE}pt先取のレート戦・全帯域で即マッチ
+            </p>
+          </div>
+
+          {/* 白線アイコン：早押しブザー＋雷 */}
+          <div className="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white/15 ring-1 ring-white/25 backdrop-blur-xs">
             <svg
-              viewBox="0 0 24 24"
-              className="h-5 w-5"
+              viewBox="0 0 40 40"
+              className="h-9 w-9 text-white"
               fill="none"
               stroke="currentColor"
-              strokeWidth="2.2"
+              strokeWidth="1.9"
               strokeLinecap="round"
               strokeLinejoin="round"
             >
-              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-              <path d="M3 3v5h5" />
+              {/* 雷 */}
+              <path d="M21 5l-5 8h4.5l-1.5 6.5 5.5-8.5H20L21 5z" />
+              {/* ブザーボタン */}
+              <path d="M11 27a9 9 0 0 1 18 0" />
+              <rect x="7" y="27" width="26" height="5.5" rx="2.5" />
             </svg>
-          </span>
-          <div>
-            <p className="text-xs font-black text-white">
-              間違えた問題をリベンジ復習
+          </div>
+        </Link>
+
+        {/* 2. ブルー〜シアン：フレンド対戦 (複数人) */}
+        <Link
+          to="/room/new"
+          className="quiz-tap group relative flex items-center justify-between overflow-hidden rounded-[22px] bg-gradient-to-br from-[#2563eb] via-[#0ea5e9] to-[#22d3ee] px-5 py-5 text-white shadow-[0_14px_28px_-12px_rgba(14,165,233,0.58)] transition active:scale-[0.985]"
+        >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -right-6 -top-8 h-32 w-32 rounded-full bg-white/15 blur-2xl"
+          />
+
+          <div className="relative min-w-0 pr-3">
+            <span className="inline-flex items-center rounded-md bg-white/20 px-2 py-0.5 text-[10px] font-extrabold tracking-[0.16em] text-white backdrop-blur-sm">
+              MULTIPLAYER
+            </span>
+            <p className="mt-2 text-[19px] font-black leading-tight tracking-tight">
+              フレンド対戦 (複数人)
             </p>
-            <p className="text-[11px] font-medium text-slate-400">
-              誤答・押し負けを4択パネルで即チェック
+            <p className="mt-1 truncate text-xs font-medium text-white/90">
+              招待URLで合流・最大{MAX_MULTI_PLAYERS}人でリアルタイム対戦
             </p>
           </div>
-        </div>
-        <span className="text-base font-black text-cyan-300/70">›</span>
-      </Link>
+
+          {/* 白線アイコン：繋がる複数人 */}
+          <div className="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white/15 ring-1 ring-white/25 backdrop-blur-xs">
+            <svg
+              viewBox="0 0 40 40"
+              className="h-9 w-9 text-white"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              {/* 中央の人 */}
+              <circle cx="20" cy="14" r="4" />
+              <path d="M13 29v-2a7 7 0 0 1 14 0v2" />
+              {/* 左の人 */}
+              <circle cx="9.5" cy="17.5" r="2.8" />
+              <path d="M5.5 29v-1.5a4.8 4.8 0 0 1 5-4.7" />
+              {/* 右の人 */}
+              <circle cx="30.5" cy="17.5" r="2.8" />
+              <path d="M34.5 29v-1.5a4.8 4.8 0 0 0-5-4.7" />
+              {/* 繋がりライン */}
+              <path d="M13 10.5a10.5 10.5 0 0 1 14 0" strokeOpacity="0.75" />
+            </svg>
+          </div>
+        </Link>
+
+        {/* 3. エメラルドグリーン：ひとりで練習 (PvE) */}
+        <Link
+          to="/pve"
+          className="quiz-tap group relative flex items-center justify-between overflow-hidden rounded-[22px] bg-gradient-to-br from-[#059669] via-[#10b981] to-[#34d399] px-5 py-5 text-white shadow-[0_14px_28px_-12px_rgba(16,185,129,0.55)] transition active:scale-[0.985]"
+        >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -right-6 -top-8 h-32 w-32 rounded-full bg-white/15 blur-2xl"
+          />
+
+          <div className="relative min-w-0 pr-3">
+            <span className="inline-flex items-center rounded-md bg-white/20 px-2 py-0.5 text-[10px] font-extrabold tracking-[0.16em] text-white backdrop-blur-sm">
+              SOLO
+            </span>
+            <p className="mt-2 text-[19px] font-black leading-tight tracking-tight">
+              ひとりで練習 (PvE)
+            </p>
+            <p className="mt-1 truncate text-xs font-medium text-white/90">
+              CPUと早押し練習・研修医と教授はレート対象
+            </p>
+          </div>
+
+          {/* 白線アイコン：ロボット顔 */}
+          <div className="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white/15 ring-1 ring-white/25 backdrop-blur-xs">
+            <svg
+              viewBox="0 0 40 40"
+              className="h-9 w-9 text-white"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              {/* アンテナ */}
+              <line x1="20" y1="7" x2="20" y2="12" />
+              <circle cx="20" cy="6" r="1.5" />
+              {/* 顔本体 */}
+              <rect x="9" y="12" width="22" height="19" rx="5.5" />
+              {/* 左右の耳 */}
+              <line x1="6" y1="19" x2="9" y2="19" />
+              <line x1="31" y1="19" x2="34" y2="19" />
+              {/* 目 */}
+              <circle cx="15.5" cy="20" r="1.7" fill="currentColor" stroke="none" />
+              <circle cx="24.5" cy="20" r="1.7" fill="currentColor" stroke="none" />
+              {/* 口 */}
+              <path d="M16 26h8" />
+            </svg>
+          </div>
+        </Link>
+      </section>
     </AppFrame>
   );
 };
