@@ -79,6 +79,7 @@ describe('roomService', () => {
       winnerUids: ['u_c', 'u_b'],
       isTie: true,
       topScore: 2,
+      aliveCount: 3,
     });
   });
 
