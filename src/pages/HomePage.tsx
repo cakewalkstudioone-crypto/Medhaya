@@ -106,12 +106,12 @@ export const HomePage: React.FC = () => {
       header={header}
       showBottomNav
       frameClassName="bg-[#f8fafd]"
-      bodyClassName="gap-5 bg-gradient-to-b from-[#f8fafd] via-[#f4f8fc] to-[#edf3fa] px-4 pb-6 pt-3"
+      bodyClassName="gap-4 bg-gradient-to-b from-[#f8fafd] via-[#f4f8fc] to-[#edf3fa] px-4 pb-6 pt-2"
     >
       {/* 中央ロゴエリア */}
       <section className="flex flex-col items-center pt-1 text-center">
         {/* 聴診器＋早押しボタンのラインロゴ */}
-        <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-slate-200/80 bg-white shadow-[0_8px_24px_-10px_rgba(37,99,235,0.22)]">
+        <div className="flex h-15 w-15 items-center justify-center rounded-2xl border border-slate-200/80 bg-white p-2 shadow-[0_8px_24px_-10px_rgba(37,99,235,0.22)]">
           <svg
             viewBox="0 0 56 56"
             className="h-11 w-11"
@@ -150,7 +150,7 @@ export const HomePage: React.FC = () => {
           </svg>
         </div>
 
-        <h1 className="mt-3 text-[28px] font-black leading-none tracking-tight text-slate-900">
+        <h1 className="mt-2.5 text-[28px] font-black leading-none tracking-tight text-slate-900">
           {APP_CONFIG.APP_NAME}
         </h1>
         <p className="mt-1.5 text-xs font-bold tracking-[0.14em] text-slate-500">
@@ -161,13 +161,13 @@ export const HomePage: React.FC = () => {
         </span>
       </section>
 
-      {/* メインボタン：縦4枚の角丸グラデーションカード */}
-      <section className="flex flex-col gap-3">
+      {/* メインボタン：厚みのある縦4枚の角丸グラデーションカード */}
+      <section className="flex flex-col gap-3.5">
         {/* 1. コーラルオレンジ：ランダムマッチ (1v1) */}
         <Link
           to="/matchmaking"
           onPointerDown={() => soundManager.unlock()}
-          className="quiz-tap group relative flex items-center justify-between overflow-hidden rounded-[22px] bg-gradient-to-br from-[#ff6b57] via-[#ff7e54] to-[#ff9f5a] px-5 py-4.5 text-white shadow-[0_14px_28px_-12px_rgba(255,107,87,0.62)] transition active:scale-[0.985]"
+          className="quiz-tap group relative flex min-h-[104px] items-center justify-between overflow-hidden rounded-[22px] bg-gradient-to-br from-[#ff6b57] via-[#ff7e54] to-[#ff9f5a] px-5 py-5 text-white shadow-[0_14px_28px_-12px_rgba(255,107,87,0.62)] transition active:scale-[0.985]"
         >
           <div
             aria-hidden="true"
@@ -175,13 +175,13 @@ export const HomePage: React.FC = () => {
           />
 
           <div className="relative min-w-0 pr-3">
-            <span className="inline-flex items-center rounded-md bg-white/20 px-2 py-0.5 text-[10px] font-extrabold tracking-[0.16em] text-white backdrop-blur-sm">
+            <span className="inline-flex items-center rounded-md bg-white/20 px-2.5 py-0.5 text-[10px] font-extrabold tracking-[0.16em] text-white backdrop-blur-sm">
               RANKED
             </span>
-            <p className="mt-1.5 text-[19px] font-black leading-tight tracking-tight">
+            <p className="mt-2 text-[20px] font-black leading-tight tracking-tight">
               ランダムマッチ (1v1)
             </p>
-            <p className="mt-1 truncate text-xs font-medium text-white/90">
+            <p className="mt-1.5 text-xs font-semibold leading-snug text-white/95">
               {ONE_V_ONE_WIN_SCORE}pt先取のレート戦・全帯域で即マッチ
             </p>
           </div>
@@ -210,7 +210,7 @@ export const HomePage: React.FC = () => {
         <Link
           to="/room/new"
           onPointerDown={() => soundManager.unlock()}
-          className="quiz-tap group relative flex items-center justify-between overflow-hidden rounded-[22px] bg-gradient-to-br from-[#2563eb] via-[#0ea5e9] to-[#22d3ee] px-5 py-4.5 text-white shadow-[0_14px_28px_-12px_rgba(14,165,233,0.58)] transition active:scale-[0.985]"
+          className="quiz-tap group relative flex min-h-[104px] items-center justify-between overflow-hidden rounded-[22px] bg-gradient-to-br from-[#2563eb] via-[#0ea5e9] to-[#22d3ee] px-5 py-5 text-white shadow-[0_14px_28px_-12px_rgba(14,165,233,0.58)] transition active:scale-[0.985]"
         >
           <div
             aria-hidden="true"
@@ -218,13 +218,13 @@ export const HomePage: React.FC = () => {
           />
 
           <div className="relative min-w-0 pr-3">
-            <span className="inline-flex items-center rounded-md bg-white/20 px-2 py-0.5 text-[10px] font-extrabold tracking-[0.16em] text-white backdrop-blur-sm">
+            <span className="inline-flex items-center rounded-md bg-white/20 px-2.5 py-0.5 text-[10px] font-extrabold tracking-[0.16em] text-white backdrop-blur-sm">
               MULTIPLAYER
             </span>
-            <p className="mt-1.5 text-[19px] font-black leading-tight tracking-tight">
+            <p className="mt-2 text-[20px] font-black leading-tight tracking-tight">
               フレンド対戦 (複数人)
             </p>
-            <p className="mt-1 truncate text-xs font-medium text-white/90">
+            <p className="mt-1.5 text-xs font-semibold leading-snug text-white/95">
               招待URLで合流・最大{MAX_MULTI_PLAYERS}人でリアルタイム対戦
             </p>
           </div>
@@ -259,7 +259,7 @@ export const HomePage: React.FC = () => {
         <Link
           to="/pve"
           onPointerDown={() => soundManager.unlock()}
-          className="quiz-tap group relative flex items-center justify-between overflow-hidden rounded-[22px] bg-gradient-to-br from-[#059669] via-[#10b981] to-[#34d399] px-5 py-4.5 text-white shadow-[0_14px_28px_-12px_rgba(16,185,129,0.55)] transition active:scale-[0.985]"
+          className="quiz-tap group relative flex min-h-[104px] items-center justify-between overflow-hidden rounded-[22px] bg-gradient-to-br from-[#059669] via-[#10b981] to-[#34d399] px-5 py-5 text-white shadow-[0_14px_28px_-12px_rgba(16,185,129,0.55)] transition active:scale-[0.985]"
         >
           <div
             aria-hidden="true"
@@ -267,13 +267,13 @@ export const HomePage: React.FC = () => {
           />
 
           <div className="relative min-w-0 pr-3">
-            <span className="inline-flex items-center rounded-md bg-white/20 px-2 py-0.5 text-[10px] font-extrabold tracking-[0.16em] text-white backdrop-blur-sm">
+            <span className="inline-flex items-center rounded-md bg-white/20 px-2.5 py-0.5 text-[10px] font-extrabold tracking-[0.16em] text-white backdrop-blur-sm">
               SOLO
             </span>
-            <p className="mt-1.5 text-[19px] font-black leading-tight tracking-tight">
+            <p className="mt-2 text-[20px] font-black leading-tight tracking-tight">
               ひとりで練習 (PvE)
             </p>
-            <p className="mt-1 truncate text-xs font-medium text-white/90">
+            <p className="mt-1.5 text-xs font-semibold leading-snug text-white/95">
               CPUと早押し練習・研修医と教授はレート対象
             </p>
           </div>
@@ -310,7 +310,7 @@ export const HomePage: React.FC = () => {
         <Link
           to="/revenge"
           onPointerDown={() => soundManager.unlock()}
-          className="quiz-tap group relative flex items-center justify-between overflow-hidden rounded-[22px] bg-gradient-to-br from-[#7c3aed] via-[#9333ea] to-[#c026d3] px-5 py-4.5 text-white shadow-[0_14px_28px_-12px_rgba(147,51,234,0.52)] transition active:scale-[0.985]"
+          className="quiz-tap group relative flex min-h-[104px] items-center justify-between overflow-hidden rounded-[22px] bg-gradient-to-br from-[#7c3aed] via-[#9333ea] to-[#c026d3] px-5 py-5 text-white shadow-[0_14px_28px_-12px_rgba(147,51,234,0.52)] transition active:scale-[0.985]"
         >
           <div
             aria-hidden="true"
@@ -319,7 +319,7 @@ export const HomePage: React.FC = () => {
 
           <div className="relative min-w-0 pr-3">
             <div className="flex items-center gap-1.5">
-              <span className="inline-flex items-center rounded-md bg-white/20 px-2 py-0.5 text-[10px] font-extrabold tracking-[0.16em] text-white backdrop-blur-sm">
+              <span className="inline-flex items-center rounded-md bg-white/20 px-2.5 py-0.5 text-[10px] font-extrabold tracking-[0.16em] text-white backdrop-blur-sm">
                 REVENGE
               </span>
               {unmasteredMistakeCount > 0 && (
@@ -328,10 +328,10 @@ export const HomePage: React.FC = () => {
                 </span>
               )}
             </div>
-            <p className="mt-1.5 text-[19px] font-black leading-tight tracking-tight">
+            <p className="mt-2 text-[20px] font-black leading-tight tracking-tight">
               弱点リベンジ (5問早押し)
             </p>
-            <p className="mt-1 truncate text-xs font-medium text-white/90">
+            <p className="mt-1.5 text-xs font-semibold leading-snug text-white/95">
               間違い履歴からランダム5問を連戦・正解で自動克服
             </p>
           </div>
