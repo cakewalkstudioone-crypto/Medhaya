@@ -15,6 +15,7 @@ import { useAuth } from '../hooks/useAuth';
 import { useQuestions } from '../hooks/useQuestions';
 import { useRoom, useRoomPresence } from '../hooks/useRoom';
 import { useServerTimeOffset } from '../hooks/useServerTimeOffset';
+import { recordUserAnswerAndStats } from '../lib/answerLogs';
 import { apply1v1RatingIdempotent, calculateEloDelta } from '../lib/elo';
 import {
   ANSWER_DISPLAY_MS,
@@ -84,6 +85,7 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
   const lastObservedBuzzLogCountRef = useRef<number>(0);
   const lastObservedQuestionEndRef = useRef<number | null>(null);
   const mistakeRecordedRoundsRef = useRef<Set<string>>(new Set());
+  const answerLoggedRoundsRef = useRef<Set<string>>(new Set());
   const overlayTimerRef = useRef<number | null>(null);
   const ratingApplyStartedRef = useRef<boolean>(false);
   const staleBuzzCleanupRef = useRef<string>('');
@@ -269,6 +271,27 @@ const OnlineGameInner: React.FC<{ roomId: string }> = ({ roomId }) => {
             wrongAnswer: '押し負け',
           }).catch((err) => {
             console.warn('[MedHaya] 押し負け履歴の保存に失敗しました:', err);
+          });
+        }
+      }
+
+      // ユーザーごとの正誤・押下位置ログ＆全体統計の保存（参加者のみ・1ラウンド1回）
+      if (currentQuestion && room.players[user.uid]) {
+        const logKey = `${room.roomId}:${room.currentIndex}:${currentQuestion.id}`;
+        if (!answerLoggedRoundsRef.current.has(logKey)) {
+          answerLoggedRoundsRef.current.add(logKey);
+          const outcome = myLogEntry
+            ? myLogEntry.result
+            : log?.winnerUid
+              ? 'outbuzzed'
+              : 'through';
+          void recordUserAnswerAndStats({
+            uid: user.uid,
+            question: currentQuestion,
+            mode: room.mode === '1v1' ? 'online_1v1' : 'online_multi',
+            outcome,
+            buzzCharIndex: myLogEntry ? myLogEntry.charIndex : null,
+            wrongAnswer: myLogEntry?.wrongAnswer,
           });
         }
       }
