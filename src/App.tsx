@@ -21,6 +21,7 @@ import { ProfilePage } from './pages/ProfilePage';
 import { ProposePage } from './pages/ProposePage';
 import { PveGamePage } from './pages/PveGamePage';
 import { ResetPasswordPage } from './pages/ResetPasswordPage';
+import { RevengeStreakPage } from './pages/RevengeStreakPage';
 import { RoomLobbyPage } from './pages/RoomLobbyPage';
 import { SignupPage } from './pages/SignupPage';
 
@@ -182,6 +183,14 @@ const AppRoutes: React.FC = () => {
         element={
           <ProtectedRoute>
             <PveGamePage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/revenge"
+        element={
+          <ProtectedRoute>
+            <RevengeStreakPage />
           </ProtectedRoute>
         }
       />
