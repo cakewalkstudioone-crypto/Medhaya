@@ -6,6 +6,8 @@ interface AppFrameProps {
   children: React.ReactNode;
   header?: React.ReactNode;
   showBottomNav?: boolean;
+  /** 対戦画面など、1画面（100dvh）に固定してスクロールなしで収めたいときに true */
+  lockViewport?: boolean;
   bodyClassName?: string;
   frameClassName?: string;
 }
@@ -51,16 +53,25 @@ export const AppFrame: React.FC<AppFrameProps> = ({
   children,
   header,
   showBottomNav = false,
+  lockViewport = false,
   bodyClassName = '',
   frameClassName = 'bg-slate-100',
 }) => {
   return (
     <div
-      className={`mx-auto flex min-h-screen w-full max-w-[480px] flex-col shadow-frame ${frameClassName}`}
+      className={`mx-auto flex w-full max-w-[480px] flex-col shadow-frame ${
+        lockViewport ? 'h-[100dvh] max-h-[100dvh] overflow-hidden' : 'min-h-[100dvh]'
+      } ${frameClassName}`}
       onPointerDown={() => soundManager.unlock()}
     >
       {header}
-      <main className={`flex flex-1 flex-col ${bodyClassName}`}>{children}</main>
+      <main
+        className={`flex flex-1 flex-col ${
+          lockViewport ? 'min-h-0 overflow-hidden' : ''
+        } ${bodyClassName}`}
+      >
+        {children}
+      </main>
       {showBottomNav && <BottomNav />}
     </div>
   );
