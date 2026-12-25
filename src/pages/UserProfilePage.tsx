@@ -15,6 +15,13 @@ import {
 } from '../lib/followService';
 import { getRankByRating } from '../lib/gameConfig';
 import {
+  INVITE_TTL_MS,
+  sendGameInvite,
+  subscribeSentInviteStatus,
+  subscribeUserPresence,
+  type PresenceRecord,
+} from '../lib/presenceService';
+import {
   calculateWinRatePercent,
   fetchPublicUserProfile,
 } from '../lib/userProfile';
@@ -23,7 +30,7 @@ import type { PublicUserProfile } from '../types/quiz';
 export const UserProfilePage: React.FC = () => {
   const { uid: targetUid } = useParams<{ uid: string }>();
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, profile: myProfile } = useAuth();
 
   const [targetProfile, setTargetProfile] = useState<PublicUserProfile | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -34,6 +41,10 @@ export const UserProfilePage: React.FC = () => {
   const [followingUids, setFollowingUids] = useState<string[]>([]);
   const [followerUids, setFollowerUids] = useState<string[]>([]);
   const [togglingFollow, setTogglingFollow] = useState<boolean>(false);
+
+  const [presence, setPresence] = useState<PresenceRecord | null>(null);
+  const [sendingInvite, setSendingInvite] = useState<boolean>(false);
+  const [sentInviteId, setSentInviteId] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [modalMode, setModalMode] = useState<SocialModalMode>('following');
@@ -63,6 +74,39 @@ export const UserProfilePage: React.FC = () => {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    setSentInviteId(null);
+    setPresence(null);
+    if (!user || !targetUid || targetUid === user.uid) {
+      return;
+    }
+    return subscribeUserPresence(targetUid, setPresence);
+  }, [targetUid, user]);
+
+  useEffect(() => {
+    if (!sentInviteId || !targetUid) return;
+    return subscribeSentInviteStatus(targetUid, sentInviteId, (rec) => {
+      if (rec?.status === 'accepted' && rec.roomId) {
+        setSentInviteId(null);
+        navigate(`/game/${rec.roomId}`);
+      } else if (rec?.status === 'declined') {
+        setSentInviteId(null);
+        setErrorMsg('対戦の招待が辞退されました。');
+      } else if (rec?.status === 'expired' || rec === null) {
+        setSentInviteId(null);
+      }
+    });
+  }, [navigate, sentInviteId, targetUid]);
+
+  useEffect(() => {
+    if (!sentInviteId) return;
+    const timer = window.setTimeout(() => {
+      setSentInviteId(null);
+      setErrorMsg('招待の有効期限が切れました。もう一度お試しください。');
+    }, INVITE_TTL_MS);
+    return () => window.clearTimeout(timer);
+  }, [sentInviteId]);
 
   if (!user) return null;
 
@@ -99,6 +143,30 @@ export const UserProfilePage: React.FC = () => {
       setErrorMsg('フォロー状態の更新に失敗しました。');
     } finally {
       setTogglingFollow(false);
+    }
+  };
+
+  const handleInviteRanked1v1 = async () => {
+    if (!myProfile || !targetUid || sendingInvite || Boolean(sentInviteId)) return;
+    setSendingInvite(true);
+    setErrorMsg(null);
+    try {
+      const id = await sendGameInvite({
+        targetUid,
+        sender: {
+          uid: user.uid,
+          nickname: myProfile.nickname,
+          iconId: myProfile.iconId,
+          rating: myProfile.rating,
+        },
+        kind: 'ranked_1v1',
+      });
+      if (!id) throw new Error('招待の作成に失敗しました。');
+      setSentInviteId(id);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '招待の送信に失敗しました。');
+    } finally {
+      setSendingInvite(false);
     }
   };
 
@@ -156,7 +224,7 @@ export const UserProfilePage: React.FC = () => {
 
   return (
     <AppFrame header={header} showBottomNav bodyClassName="gap-3.5 p-4">
-      {/* ブロック1：アカウント情報・自己紹介・フォロー */}
+      {/* ブロック1：アカウント情報・自己紹介・フォロー・1v1招待 */}
       <section className="rounded-2xl bg-white p-4 shadow-card">
         <div className="flex items-center gap-3.5">
           <PresetAvatar
@@ -169,6 +237,21 @@ export const UserProfilePage: React.FC = () => {
               <p className="truncate text-lg font-black text-slate-800">
                 {targetProfile.nickname}
               </p>
+              {presence?.state === 'online' ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-black text-emerald-700">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  オンライン
+                </span>
+              ) : presence?.state === 'in_game' ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-black text-amber-700">
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                  対戦中
+                </span>
+              ) : (
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500">
+                  オフライン
+                </span>
+              )}
               {isMutual ? (
                 <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-black text-emerald-700">
                   相互フォロー
@@ -216,13 +299,13 @@ export const UserProfilePage: React.FC = () => {
           )}
         </div>
 
-        {/* フォローボタン */}
-        <div className="mt-3.5">
+        {/* フォロー＆1v1招待ボタン */}
+        <div className="mt-3.5 grid grid-cols-2 gap-2">
           <button
             type="button"
             disabled={togglingFollow}
             onClick={() => void handleToggleFollow()}
-            className={`quiz-tap w-full rounded-xl py-2.5 text-sm font-black transition disabled:opacity-60 ${
+            className={`quiz-tap rounded-xl py-2.5 text-xs font-black transition disabled:opacity-60 ${
               isFollowing
                 ? 'border border-slate-300 bg-white text-slate-700 active:bg-slate-50'
                 : 'bg-brand-600 text-white active:bg-brand-700'
@@ -231,10 +314,27 @@ export const UserProfilePage: React.FC = () => {
             {togglingFollow
               ? '更新中...'
               : isFollowing
-                ? 'フォロー中（タップで解除）'
+                ? 'フォロー中'
                 : isFollowedBy
                   ? 'フォローバックする'
                   : 'フォローする'}
+          </button>
+
+          <button
+            type="button"
+            disabled={presence?.state !== 'online' || sendingInvite || Boolean(sentInviteId)}
+            onClick={() => void handleInviteRanked1v1()}
+            className="quiz-tap rounded-xl bg-amber-400 py-2.5 text-xs font-black text-amber-950 transition active:bg-amber-500 disabled:bg-slate-100 disabled:text-slate-400"
+          >
+            {sentInviteId
+              ? '招待中（応答待ち）...'
+              : sendingInvite
+                ? '送信中...'
+                : presence?.state === 'online'
+                  ? '1v1に誘う（レート戦）'
+                  : presence?.state === 'in_game'
+                    ? '対戦中'
+                    : 'オフライン'}
           </button>
         </div>
 
