@@ -1,5 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { evaluateQuestionBadge, useQuestionStats } from '../../lib/answerLogs';
+import {
+  fetchFollowSummary,
+  followUser,
+  unfollowUser,
+} from '../../lib/followService';
 import {
   evaluateGodBuzz,
   splitQuestionWithTrigger,
@@ -43,6 +49,10 @@ interface GodBuzzHighlight {
   evaluation: GodBuzzEvaluation;
 }
 
+function isViewableOtherPlayer(p: ResultPlayerEntry, myUid: string): boolean {
+  return !p.isMe && !p.isCpu && p.uid !== myUid && p.uid !== 'cpu';
+}
+
 export const ResultSummary: React.FC<ResultSummaryProps> = ({
   modeLabel,
   headline,
@@ -58,11 +68,66 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
   onRematch,
   onGoHome,
 }) => {
+  const navigate = useNavigate();
   const questionStats = useQuestionStats();
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
   const [reportedQuestionIds, setReportedQuestionIds] = useState<Set<string>>(() => new Set());
   const [reportingQuestionId, setReportingQuestionId] = useState<string | null>(null);
   const [reportError, setReportError] = useState<string | null>(null);
+
+  // 対戦相手のフォロー状態
+  const [followingSet, setFollowingSet] = useState<Set<string>>(() => new Set());
+  const [followLoaded, setFollowLoaded] = useState<boolean>(false);
+  const [togglingUid, setTogglingUid] = useState<string | null>(null);
+
+  const hasOtherHumanPlayers = useMemo(
+    () => players.some((p) => isViewableOtherPlayer(p, myUid)),
+    [myUid, players],
+  );
+
+  useEffect(() => {
+    if (!hasOtherHumanPlayers || !myUid) return;
+    let cancelled = false;
+    void fetchFollowSummary(myUid)
+      .then((summary) => {
+        if (cancelled) return;
+        setFollowingSet(new Set(summary.followingUids));
+        setFollowLoaded(true);
+      })
+      .catch((err) => {
+        console.warn('[MedHaya] フォロー状態の取得に失敗しました:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasOtherHumanPlayers, myUid]);
+
+  const handleToggleFollow = async (targetUid: string) => {
+    if (!myUid || togglingUid === targetUid) return;
+    setTogglingUid(targetUid);
+    const currentlyFollowing = followingSet.has(targetUid);
+    try {
+      if (currentlyFollowing) {
+        await unfollowUser(myUid, targetUid);
+        setFollowingSet((prev) => {
+          const next = new Set(prev);
+          next.delete(targetUid);
+          return next;
+        });
+      } else {
+        await followUser(myUid, targetUid);
+        setFollowingSet((prev) => {
+          const next = new Set(prev);
+          next.add(targetUid);
+          return next;
+        });
+      }
+    } catch (err) {
+      console.warn('[MedHaya] リザルトからのフォロー更新エラー:', err);
+    } finally {
+      setTogglingUid(null);
+    }
+  };
 
   const playerLookup = useMemo(() => {
     const map = new Map<string, ResultPlayerEntry>();
@@ -180,31 +245,92 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
 
       {/* スコア・順位一覧 */}
       <section className="rounded-2xl bg-white p-3.5 shadow-card">
-        <p className="text-xs font-bold text-slate-400">最終スコア</p>
+        <div className="flex items-center justify-between">
+          <p className="text-xs font-bold text-slate-400">最終スコア</p>
+          {hasOtherHumanPlayers && (
+            <span className="text-[10px] font-bold text-slate-400">
+              相手をタップでプロフィール
+            </span>
+          )}
+        </div>
         <ul className="mt-2 space-y-2">
-          {sortedPlayers.map((p, idx) => (
-            <li
-              key={p.uid}
-              className={`flex items-center justify-between rounded-xl px-3 py-2 ${
-                p.isMe ? 'bg-brand-50 ring-1 ring-brand-200' : 'bg-slate-50'
-              }`}
-            >
-              <div className="flex min-w-0 items-center gap-2.5">
-                <span
-                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-black tabular-nums ${
-                    idx === 0
-                      ? 'bg-amber-400 text-amber-950'
-                      : 'bg-slate-200 text-slate-600'
-                  }`}
-                >
-                  {idx + 1}
-                </span>
-                <PresetAvatar iconId={p.iconId} size={34} />
-                <span className="truncate text-sm font-black text-slate-800">{p.nickname}</span>
-              </div>
-              <span className="text-lg font-black text-slate-800 tabular-nums">{p.score} pt</span>
-            </li>
-          ))}
+          {sortedPlayers.map((p, idx) => {
+            const canViewProfile = isViewableOtherPlayer(p, myUid);
+            const isFollowing = followingSet.has(p.uid);
+            const isToggling = togglingUid === p.uid;
+
+            return (
+              <li
+                key={p.uid}
+                className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 ${
+                  p.isMe ? 'bg-brand-50 ring-1 ring-brand-200' : 'bg-slate-50'
+                }`}
+              >
+                {canViewProfile ? (
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/user/${p.uid}`)}
+                    className="quiz-tap flex min-w-0 flex-1 items-center gap-2.5 text-left active:opacity-75"
+                  >
+                    <span
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-black tabular-nums ${
+                        idx === 0
+                          ? 'bg-amber-400 text-amber-950'
+                          : 'bg-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+                    <PresetAvatar iconId={p.iconId} size={34} />
+                    <div className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-black text-slate-800">
+                        {p.nickname}
+                      </span>
+                      <span className="text-[10px] font-bold text-brand-600">
+                        プロフィール ›
+                      </span>
+                    </div>
+                  </button>
+                ) : (
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <span
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-black tabular-nums ${
+                        idx === 0
+                          ? 'bg-amber-400 text-amber-950'
+                          : 'bg-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+                    <PresetAvatar iconId={p.iconId} size={34} />
+                    <span className="truncate text-sm font-black text-slate-800">
+                      {p.nickname}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex shrink-0 items-center gap-2">
+                  {canViewProfile && followLoaded && (
+                    <button
+                      type="button"
+                      disabled={isToggling}
+                      onClick={() => void handleToggleFollow(p.uid)}
+                      className={`quiz-tap rounded-lg px-2.5 py-1 text-[11px] font-black transition disabled:opacity-60 ${
+                        isFollowing
+                          ? 'border border-slate-300 bg-white text-slate-600 active:bg-slate-100'
+                          : 'bg-brand-600 text-white active:bg-brand-700'
+                      }`}
+                    >
+                      {isToggling ? '...' : isFollowing ? 'フォロー中' : 'フォロー'}
+                    </button>
+                  )}
+                  <span className="text-lg font-black text-slate-800 tabular-nums">
+                    {p.score} pt
+                  </span>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       </section>
 
