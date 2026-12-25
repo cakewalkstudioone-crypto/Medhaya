@@ -277,19 +277,19 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
   const progressRatio = Math.max(0, Math.min(1, remainingMs / CHAR_TIME_LIMIT_MS));
   const isWarning = remainingMs <= TIMER_WARNING_THRESHOLD_MS;
 
-  // 日本語が入っていく解答スロット（特大サイズ＆太枠で見やすく表示）
+  // 日本語が入っていく解答スロット（スマホでも見切れないよう自動サイズ調整）
   const renderInputSlots = (filledAll: boolean) => {
     const slotCount = answerChars.length;
     const sizeClass =
       slotCount >= 12
-        ? 'h-12 w-11 text-2xl rounded-xl'
+        ? 'h-9 w-8 text-lg rounded-lg sm:h-11 sm:w-10 sm:text-xl'
         : slotCount >= 8
-          ? 'h-14 w-12 text-3xl rounded-xl'
-          : 'h-16 w-14 text-4xl rounded-2xl';
+          ? 'h-10 w-9 text-xl rounded-xl sm:h-12 sm:w-11 sm:text-2xl'
+          : 'h-12 w-11 text-2xl rounded-xl sm:h-14 sm:w-12 sm:text-3xl';
 
     return (
-      <div className="rounded-xl border border-slate-200/80 bg-slate-50/90 px-2 py-2.5">
-        <div className="flex flex-wrap items-center justify-center gap-1.5">
+      <div className="rounded-xl border border-slate-200/80 bg-slate-50/90 px-2 py-1.5 sm:py-2">
+        <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-1.5">
           {answerChars.map((ch, idx) => {
             const isFilled = filledAll || idx < typedChars.length;
             const isCurrent = !filledAll && idx === currentCharIndex && mode === 'my_answering';
@@ -299,7 +299,7 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
             return (
               <span
                 key={`${question.id}-slot-${idx}`}
-                className={`flex items-center justify-center border-[3px] font-black leading-none transition-all ${sizeClass} ${
+                className={`flex items-center justify-center border-2 font-black leading-none transition-all sm:border-[3px] ${sizeClass} ${
                   filledAll
                     ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
                     : isFilled
@@ -318,17 +318,17 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
     );
   };
 
-  // 1. 自分が解答中：特大入力スロット ＋ 1文字カウントダウン ＋ 立体文字パネル
+  // 1. 自分が解答中：入力スロット ＋ 1文字カウントダウン ＋ 立体文字パネル
   if (mode === 'my_answering') {
     const isFourChoice = panels.length <= 4;
 
     return (
-      <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-card">
+      <div className="shrink-0 rounded-2xl border border-slate-200 bg-white p-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] shadow-card sm:p-3.5">
         {renderInputSlots(revealFullReading)}
 
         {/* 1文字ごとのカウントダウンゲージ */}
-        <div className="mt-3 flex items-center gap-2.5">
-          <div className="h-3 flex-1 overflow-hidden rounded-full bg-slate-200">
+        <div className="mt-2 flex items-center gap-2 sm:mt-2.5">
+          <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-slate-200">
             <div
               className={`h-full rounded-full transition-colors ${
                 isWarning ? 'animate-pulse bg-rose-500' : 'bg-brand-500'
@@ -337,7 +337,7 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
             />
           </div>
           <span
-            className={`w-11 text-right text-sm font-black tabular-nums ${
+            className={`w-10 text-right text-xs font-black tabular-nums sm:text-sm ${
               isWarning ? 'animate-pulse text-rose-600' : 'text-slate-600'
             }`}
           >
@@ -348,8 +348,8 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
         {/* 文字パネル（次文字切替時に65msポップイン・正解タップ時は1枚だけ一瞬光って凹む） */}
         <div
           key={`panel-group-${panelSeed}-${currentCharIndex}`}
-          className={`animate-quiz-panel-pop mt-3 grid pb-1 ${
-            isFourChoice ? 'grid-cols-2 gap-2.5' : 'grid-cols-4 gap-2'
+          className={`animate-quiz-panel-pop mt-2 grid pb-0.5 sm:mt-2.5 ${
+            isFourChoice ? 'grid-cols-2 gap-2 sm:gap-2.5' : 'grid-cols-4 gap-1.5 sm:gap-2'
           }`}
         >
           {panels.map((ch, idx) => {
@@ -363,8 +363,8 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
                   isHit ? 'is-hit' : ''
                 } ${
                   isFourChoice
-                    ? 'h-[74px] min-h-[74px] text-4xl sm:h-20'
-                    : 'h-14 min-h-[56px] text-2xl'
+                    ? 'h-[60px] min-h-[60px] text-3xl sm:h-[72px] sm:text-4xl'
+                    : 'h-12 min-h-[48px] text-2xl sm:h-14'
                 }`}
               >
                 {ch}
@@ -379,13 +379,13 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
   // 2. 他プレイヤー（またはCPU）が解答中
   if (mode === 'other_answering') {
     return (
-      <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/85 p-4 shadow-card">
+      <div className="shrink-0 rounded-2xl border-2 border-amber-300 bg-amber-50/85 p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-card sm:p-4">
         <div className="flex items-center justify-between text-sm font-black text-amber-900">
           <span>{activeAnswererName ?? '相手'} が解答中...</span>
           <span className="tabular-nums">{(remainingMs / 1000).toFixed(1)}s</span>
         </div>
-        <div className="mt-3">{renderInputSlots(revealFullReading)}</div>
-        <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-amber-200/70">
+        <div className="mt-2.5">{renderInputSlots(revealFullReading)}</div>
+        <div className="mt-2.5 h-2.5 overflow-hidden rounded-full bg-amber-200/70">
           <div
             className="h-full rounded-full bg-amber-500"
             style={{ width: `${progressRatio * 100}%` }}
@@ -398,9 +398,9 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
   // 3. 解説表示中
   if (mode === 'answer_shown') {
     return (
-      <div className="flex flex-col gap-2.5">
+      <div className="flex shrink-0 flex-col gap-2 pb-[env(safe-area-inset-bottom)]">
         {revealFullReading && (
-          <div className="rounded-2xl border border-emerald-200 bg-white px-2.5 py-2.5 shadow-card">
+          <div className="rounded-2xl border border-emerald-200 bg-white px-2.5 py-2 shadow-card">
             {renderInputSlots(true)}
           </div>
         )}
@@ -413,12 +413,12 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
               soundManager.unlock();
               onSkipToNext();
             }}
-            className="quiz-tap flex h-16 w-full items-center justify-center rounded-2xl bg-brand-600 text-lg font-black text-white shadow-sm transition active:translate-y-0.5 active:bg-brand-700"
+            className="quiz-tap flex h-14 w-full items-center justify-center rounded-2xl bg-brand-600 text-base font-black text-white shadow-sm transition active:translate-y-0.5 active:bg-brand-700 sm:h-16 sm:text-lg"
           >
             {nextButtonLabel}
           </button>
         ) : (
-          <div className="flex h-14 items-center justify-center rounded-2xl bg-slate-200/80 text-xs font-bold text-slate-500">
+          <div className="flex h-12 items-center justify-center rounded-2xl bg-slate-200/80 text-xs font-bold text-slate-500 sm:h-14">
             次の問題へ進みます...
           </div>
         )}
@@ -436,32 +436,36 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
           : 'border-slate-300 bg-slate-200 text-slate-500';
 
     return (
-      <div
-        className={`flex h-40 flex-col items-center justify-center rounded-2xl border-2 px-4 text-center ${toneClass}`}
-      >
-        <span className="text-lg font-black">{lockedTitle ?? '解答権ロック中'}</span>
-        <span className="mt-1 text-xs font-bold opacity-85">
-          {lockedSubtitle ?? 'この問題は押せません'}
-        </span>
+      <div className="shrink-0 pb-[env(safe-area-inset-bottom)]">
+        <div
+          className={`flex h-32 flex-col items-center justify-center rounded-2xl border-2 px-4 text-center sm:h-40 ${toneClass}`}
+        >
+          <span className="text-lg font-black">{lockedTitle ?? '解答権ロック中'}</span>
+          <span className="mt-1 text-xs font-bold opacity-85">
+            {lockedSubtitle ?? 'この問題は押せません'}
+          </span>
+        </div>
       </div>
     );
   }
 
   // 5. 待機時：特大の立体早押しボタン（onPointerDown即時発火＋PC Space/Enter対応）
   return (
-    <div className="pb-2">
+    <div className="shrink-0 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
       <button
         type="button"
         onPointerDown={handleBuzzPointerDown}
         onPointerUp={() => setBuzzPressed(false)}
         onPointerCancel={() => setBuzzPressed(false)}
         onPointerLeave={() => setBuzzPressed(false)}
-        className={`quiz-tap quiz-buzzer-3d flex h-40 w-full flex-col items-center justify-center rounded-2xl border-2 border-amber-300 bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 text-amber-950 ${
+        className={`quiz-tap quiz-buzzer-3d flex h-32 w-full flex-col items-center justify-center rounded-2xl border-2 border-amber-300 bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 text-amber-950 sm:h-40 ${
           buzzPressed ? 'is-pressed' : ''
         }`}
       >
-        <span className="text-4xl font-black tracking-wider drop-shadow-sm">早押し！</span>
-        <span className="mt-1.5 text-sm font-bold text-amber-950/80">
+        <span className="text-3xl font-black tracking-wider drop-shadow-sm sm:text-4xl">
+          早押し！
+        </span>
+        <span className="mt-1 text-xs font-bold text-amber-950/80 sm:mt-1.5 sm:text-sm">
           わかった瞬間にタップ（PC: Space / Enter）
         </span>
       </button>
