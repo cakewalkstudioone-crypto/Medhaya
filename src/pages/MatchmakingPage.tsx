@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { PresetAvatar } from '../components/icons/PresetIcons';
 import { AppFrame, MuteToggleButton } from '../components/layout/AppFrame';
 import { useAuth } from '../hooks/useAuth';
@@ -27,6 +27,7 @@ type MatchStatus = 'searching' | 'matched' | 'fallback_pve' | 'error';
 export const MatchmakingPage: React.FC = () => {
   const { user, profile } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const { questions, loading: questionsLoading } = useQuestions(true);
   const { getServerNow } = useServerTimeOffset();
 
@@ -91,6 +92,7 @@ export const MatchmakingPage: React.FC = () => {
         replace: true,
         state: {
           autoStartFromMatchmaking: true,
+          matchmakingPath: location.pathname,
           cpuSpeed: 'normal',
           winScore: ONE_V_ONE_WIN_SCORE,
           maxMistakes: ONE_V_ONE_MAX_MISTAKES,
@@ -98,7 +100,7 @@ export const MatchmakingPage: React.FC = () => {
         },
       });
     }, 900);
-  }, [clearNavTimer, navigate, user]);
+  }, [clearNavTimer, location.pathname, navigate, user]);
 
   useEffect(() => {
     if (!user || !profile || questionsLoading) return;
