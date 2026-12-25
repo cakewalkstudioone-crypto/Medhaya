@@ -112,6 +112,10 @@ export interface RoomSettings {
   categories: string[];
   totalQuestions: number;
   maxPlayers: number;
+  /** 勝利となる先取点（未指定時はデフォルト60点） */
+  winScore?: number;
+  /** 失格となる累積ミス数（未指定時はデフォルト5回、0で失格なし） */
+  maxMistakes?: number;
 }
 
 export interface RoomPlayerState {
@@ -119,6 +123,8 @@ export interface RoomPlayerState {
   iconId: string;
   rating: number;
   score: number;
+  mistakes: number;
+  disqualified: boolean;
   online: boolean;
   lastSeen: number;
   lockedOutInCurrentQ: boolean;
