@@ -1,5 +1,9 @@
-import React, { useState } from 'react';
-import { splitQuestionWithTrigger } from '../../lib/panelGenerator';
+import React, { useMemo, useState } from 'react';
+import {
+  evaluateGodBuzz,
+  splitQuestionWithTrigger,
+  type GodBuzzEvaluation,
+} from '../../lib/panelGenerator';
 import type { Question, RoundLog } from '../../types/quiz';
 import { PresetAvatar } from '../icons/PresetIcons';
 
@@ -30,6 +34,13 @@ interface ResultSummaryProps {
   onGoHome: () => void;
 }
 
+interface GodBuzzHighlight {
+  roundIndex: number;
+  question: Question;
+  charIndex: number;
+  evaluation: GodBuzzEvaluation;
+}
+
 export const ResultSummary: React.FC<ResultSummaryProps> = ({
   modeLabel,
   headline,
@@ -47,13 +58,42 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
 }) => {
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
 
-  const playerLookup = new Map<string, ResultPlayerEntry>();
-  for (const p of players) {
-    playerLookup.set(p.uid, p);
-  }
+  const playerLookup = useMemo(() => {
+    const map = new Map<string, ResultPlayerEntry>();
+    for (const p of players) {
+      map.set(p.uid, p);
+    }
+    return map;
+  }, [players]);
 
-  const sortedPlayers = [...players].sort((a, b) => b.score - a.score);
+  const sortedPlayers = useMemo(
+    () => [...players].sort((a, b) => b.score - a.score),
+    [players],
+  );
   const myEntry = players.find((p) => p.uid === myUid);
+
+  // この試合で自分が達成した「神押し」一覧を抽出
+  const myGodBuzzes = useMemo<GodBuzzHighlight[]>(() => {
+    const highlights: GodBuzzHighlight[] = [];
+    roundLogs.forEach((log, roundIndex) => {
+      const q = questionsMap.get(log.questionId);
+      if (!q) return;
+      const myCorrect = log.buzzHistory.find(
+        (b) => b.uid === myUid && b.result === 'correct',
+      );
+      if (!myCorrect) return;
+      const evaluation = evaluateGodBuzz(q, myCorrect.charIndex);
+      if (evaluation.isGodBuzz) {
+        highlights.push({
+          roundIndex,
+          question: q,
+          charIndex: myCorrect.charIndex,
+          evaluation,
+        });
+      }
+    });
+    return highlights;
+  }, [myUid, questionsMap, roundLogs]);
 
   const bannerClass =
     outcomeType === 'win'
@@ -72,27 +112,40 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
         <h2 className="mt-1 text-3xl font-black tracking-tight">{headline}</h2>
         {subHeadline && <p className="mt-1 text-xs font-bold opacity-90">{subHeadline}</p>}
 
-        {myEntry && myEntry.ratingBefore !== undefined && myEntry.ratingDelta !== undefined && (
-          <div className="mt-3 inline-flex items-center gap-2 rounded-full bg-black/15 px-4 py-1.5 text-sm font-black tabular-nums">
-            <span>レート {myEntry.ratingBefore + myEntry.ratingDelta}</span>
-            <span
-              className={
-                myEntry.ratingDelta > 0
-                  ? 'text-amber-200'
-                  : myEntry.ratingDelta < 0
-                    ? 'text-rose-200'
-                    : ''
-              }
-            >
-              ({myEntry.ratingDelta >= 0 ? `+${myEntry.ratingDelta}` : myEntry.ratingDelta})
-            </span>
-            {currentStreak !== undefined && currentStreak >= 2 && (
-              <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[11px] text-amber-950">
-                {currentStreak}連勝
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+          {myEntry && myEntry.ratingBefore !== undefined && myEntry.ratingDelta !== undefined && (
+            <div className="inline-flex items-center gap-2 rounded-full bg-black/15 px-4 py-1.5 text-sm font-black tabular-nums">
+              <span>レート {myEntry.ratingBefore + myEntry.ratingDelta}</span>
+              <span
+                className={
+                  myEntry.ratingDelta > 0
+                    ? 'text-amber-200'
+                    : myEntry.ratingDelta < 0
+                      ? 'text-rose-200'
+                      : ''
+                }
+              >
+                ({myEntry.ratingDelta >= 0 ? `+${myEntry.ratingDelta}` : myEntry.ratingDelta})
               </span>
-            )}
-          </div>
-        )}
+              {currentStreak !== undefined && currentStreak >= 2 && (
+                <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[11px] text-amber-950">
+                  {currentStreak}連勝
+                </span>
+              )}
+            </div>
+          )}
+
+          {myGodBuzzes.length > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-amber-300 via-yellow-200 to-amber-300 px-3.5 py-1.5 text-xs font-black text-amber-950 shadow-sm ring-2 ring-white/40">
+              <span>⚡</span>
+              <span>
+                {myGodBuzzes.length === 1
+                  ? '神押し達成！'
+                  : `神押し ×${myGodBuzzes.length}`}
+              </span>
+            </span>
+          )}
+        </div>
       </section>
 
       {/* スコア・順位一覧 */}
@@ -124,6 +177,54 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
           ))}
         </ul>
       </section>
+
+      {/* 神押しハイライト（1回以上達成した場合のみ表示） */}
+      {myGodBuzzes.length > 0 && (
+        <section className="rounded-2xl border border-amber-300/90 bg-gradient-to-br from-amber-50 via-yellow-50/70 to-orange-50/60 p-3.5 shadow-card">
+          <div className="flex items-center justify-between">
+            <p className="flex items-center gap-1 text-xs font-black text-amber-900">
+              <span>⚡</span>
+              <span>今試合の神押しハイライト</span>
+            </p>
+            <span className="rounded-full bg-amber-200/80 px-2 py-0.5 text-[10px] font-black text-amber-950 tabular-nums">
+              {myGodBuzzes.length} 問
+            </span>
+          </div>
+          <ul className="mt-2 space-y-1.5">
+            {myGodBuzzes.map((item) => (
+              <li key={`${item.question.id}-${item.roundIndex}`}>
+                <button
+                  type="button"
+                  onClick={() => setExpandedIndex(item.roundIndex)}
+                  className="quiz-tap flex w-full items-center justify-between gap-2 rounded-xl border border-amber-200/90 bg-white/90 px-3 py-2 text-left transition active:bg-amber-100/60"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-black text-amber-700 tabular-nums">
+                        Q.{item.roundIndex + 1}
+                      </span>
+                      <span className="rounded bg-amber-400/90 px-1.5 py-0.5 text-[10px] font-black text-amber-950">
+                        {item.evaluation.label}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate text-xs font-black text-slate-900">
+                      {item.question.displayAnswer}
+                    </p>
+                  </div>
+                  <div className="shrink-0 text-right tabular-nums">
+                    <p className="text-xs font-black text-amber-800">{item.charIndex}文字目</p>
+                    {item.evaluation.triggerEndChar !== null && (
+                      <p className="text-[10px] font-bold text-slate-500">
+                        確定 {item.evaluation.triggerEndChar}文字目
+                      </p>
+                    )}
+                  </div>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {/* アクションボタン */}
       <div className="grid grid-cols-2 gap-2.5">
@@ -161,10 +262,23 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
             const isExpanded = expandedIndex === idx;
             const seg = splitQuestionWithTrigger(q.question, q.triggerWord);
             const myBuzz = log.buzzHistory.find((b) => b.uid === myUid);
+            const myGodEval =
+              myBuzz && myBuzz.result === 'correct'
+                ? evaluateGodBuzz(q, myBuzz.charIndex)
+                : null;
+            const isMyGodBuzz = Boolean(myGodEval?.isGodBuzz);
             const winner = log.winnerUid ? playerLookup.get(log.winnerUid) : null;
 
+            const godBuzzEntries = log.buzzHistory
+              .filter((b) => b.result === 'correct')
+              .map((b) => ({
+                entry: b,
+                evaluation: evaluateGodBuzz(q, b.charIndex),
+              }))
+              .filter((item) => item.evaluation.isGodBuzz);
+
             const statusBadge =
-              log.winnerUid === myUid
+              log.winnerUid === myUid || myBuzz?.result === 'correct'
                 ? { text: '正解', cls: 'bg-emerald-100 text-emerald-700' }
                 : myBuzz && myBuzz.result === 'wrong'
                   ? { text: '誤答', cls: 'bg-rose-100 text-rose-700' }
@@ -177,7 +291,11 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
             return (
               <li
                 key={`${log.questionId}-${idx}`}
-                className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70"
+                className={`overflow-hidden rounded-xl border ${
+                  isMyGodBuzz
+                    ? 'border-amber-300 bg-amber-50/45'
+                    : 'border-slate-200 bg-slate-50/70'
+                }`}
               >
                 <button
                   type="button"
@@ -185,16 +303,24 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
                   className="quiz-tap w-full p-3 text-left"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-xs font-black text-slate-500 tabular-nums">
                         Q.{idx + 1}
                       </span>
                       <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
                         {q.category}
                       </span>
-                      <span className={`rounded px-1.5 py-0.5 text-[10px] font-black ${statusBadge.cls}`}>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-black ${statusBadge.cls}`}
+                      >
                         {statusBadge.text}
                       </span>
+                      {isMyGodBuzz && myGodEval?.label && (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-gradient-to-r from-amber-400 to-yellow-300 px-1.5 py-0.5 text-[10px] font-black text-amber-950 shadow-xs">
+                          <span>⚡</span>
+                          <span>{myGodEval.label}</span>
+                        </span>
+                      )}
                     </div>
                     <span className="text-[11px] font-bold text-slate-400">
                       {isExpanded ? '▲' : '▼'}
@@ -218,10 +344,14 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
                       log.buzzHistory.map((b, bIdx) => {
                         const actor = playerLookup.get(b.uid);
                         const name = actor?.nickname ?? 'プレイヤー';
+                        const godEval =
+                          b.result === 'correct' ? evaluateGodBuzz(q, b.charIndex) : null;
+                        const isGod = Boolean(godEval?.isGodBuzz);
                         const resultMark =
                           b.result === 'correct' ? '○' : b.result === 'timeout' ? '時間切' : '×';
-                        const pillClass =
-                          b.result === 'correct'
+                        const pillClass = isGod
+                          ? 'border-amber-300 bg-gradient-to-r from-amber-50 to-yellow-50 text-amber-900'
+                          : b.result === 'correct'
                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                             : 'bg-rose-50 text-rose-700 border-rose-200';
                         return (
@@ -229,7 +359,8 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
                             key={`${b.uid}-${bIdx}`}
                             className={`rounded-md border px-2 py-0.5 text-[11px] font-bold tabular-nums ${pillClass}`}
                           >
-                            {name}：{b.charIndex}文字目で押下（{resultMark}
+                            {isGod ? '⚡' : ''}
+                            {name}：{b.charIndex}文字目で{isGod ? '神押し' : '押下'}（{resultMark}
                             {b.wrongAnswer ? `「${b.wrongAnswer}」` : ''}）
                           </span>
                         );
@@ -253,8 +384,30 @@ export const ResultSummary: React.FC<ResultSummaryProps> = ({
                         q.question
                       )}
                     </p>
+
+                    {godBuzzEntries.length > 0 && (
+                      <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-900">
+                        {godBuzzEntries.map(({ entry, evaluation }, gIdx) => {
+                          const actorName =
+                            playerLookup.get(entry.uid)?.nickname ?? 'プレイヤー';
+                          const triggerDetail =
+                            evaluation.triggerFound &&
+                            evaluation.triggerStartChar !== null &&
+                            evaluation.triggerEndChar !== null
+                              ? `確定ワード「${q.triggerWord}」（${evaluation.triggerStartChar}〜${evaluation.triggerEndChar}文字目）に対し、`
+                              : '';
+                          return (
+                            <p key={`${entry.uid}-${gIdx}`}>
+                              ⚡ {actorName}：{triggerDetail}
+                              {entry.charIndex}文字目で{evaluation.label}！
+                            </p>
+                          );
+                        })}
+                      </div>
+                    )}
+
                     {q.aliases.length > 0 && (
-                      <p className="mt-1 text-[11px] text-slate-500">
+                      <p className="mt-1.5 text-[11px] text-slate-500">
                         別解・略称：{q.aliases.join(' / ')}
                       </p>
                     )}
