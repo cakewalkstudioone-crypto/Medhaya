@@ -13,6 +13,7 @@ import { ResultSummary } from '../components/game/ResultSummary';
 import { AppFrame, MuteToggleButton } from '../components/layout/AppFrame';
 import { useAuth } from '../hooks/useAuth';
 import { useQuestions } from '../hooks/useQuestions';
+import { recordUserAnswerAndStats } from '../lib/answerLogs';
 import {
   ANSWER_DISPLAY_MS,
   CHAR_TIME_LIMIT_MS,
@@ -430,11 +431,28 @@ export const PveGamePage: React.FC = () => {
       };
       setRoundLogs((prev) => [...prev, log]);
 
+      if (user) {
+        const myBuzz = currentRoundBuzzesRef.current.find((b) => b.uid === user.uid);
+        const outcome = myBuzz
+          ? myBuzz.result
+          : winnerUid !== null
+            ? 'outbuzzed'
+            : 'through';
+        void recordUserAnswerAndStats({
+          uid: user.uid,
+          question,
+          mode: 'pve',
+          outcome,
+          buzzCharIndex: myBuzz ? myBuzz.charIndex : null,
+          wrongAnswer: myBuzz?.wrongAnswer,
+        });
+      }
+
       nextRoundTimerRef.current = window.setTimeout(() => {
         advanceToNextQuestion();
       }, ANSWER_DISPLAY_MS);
     },
-    [advanceToNextQuestion],
+    [advanceToNextQuestion, user],
   );
 
   /**
