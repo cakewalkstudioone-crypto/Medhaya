@@ -10,6 +10,7 @@ import {
   ONE_V_ONE_WIN_SCORE,
 } from '../lib/gameConfig';
 import { refreshQuestionsInBackground } from '../lib/questionLoader';
+import { soundManager } from '../lib/soundManager';
 
 export const HomePage: React.FC = () => {
   const { profile, touchLoginHistory } = useAuth();
@@ -149,6 +150,7 @@ export const HomePage: React.FC = () => {
         {/* 1. コーラルオレンジ：ランダムマッチ (1v1) */}
         <Link
           to="/matchmaking"
+          onPointerDown={() => soundManager.unlock()}
           className="quiz-tap group relative flex items-center justify-between overflow-hidden rounded-[22px] bg-gradient-to-br from-[#ff6b57] via-[#ff7e54] to-[#ff9f5a] px-5 py-5 text-white shadow-[0_14px_28px_-12px_rgba(255,107,87,0.62)] transition active:scale-[0.985]"
         >
           <div
@@ -169,7 +171,7 @@ export const HomePage: React.FC = () => {
           </div>
 
           {/* 白線アイコン：早押しブザー＋雷 */}
-          <div className="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white/15 ring-1 ring-white/25 backdrop-blur-xs">
+          <div className="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white/15 ring-1 ring-white/25 backdrop-blur-sm">
             <svg
               viewBox="0 0 40 40"
               className="h-9 w-9 text-white"
@@ -191,6 +193,7 @@ export const HomePage: React.FC = () => {
         {/* 2. ブルー〜シアン：フレンド対戦 (複数人) */}
         <Link
           to="/room/new"
+          onPointerDown={() => soundManager.unlock()}
           className="quiz-tap group relative flex items-center justify-between overflow-hidden rounded-[22px] bg-gradient-to-br from-[#2563eb] via-[#0ea5e9] to-[#22d3ee] px-5 py-5 text-white shadow-[0_14px_28px_-12px_rgba(14,165,233,0.58)] transition active:scale-[0.985]"
         >
           <div
@@ -211,7 +214,7 @@ export const HomePage: React.FC = () => {
           </div>
 
           {/* 白線アイコン：繋がる複数人 */}
-          <div className="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white/15 ring-1 ring-white/25 backdrop-blur-xs">
+          <div className="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white/15 ring-1 ring-white/25 backdrop-blur-sm">
             <svg
               viewBox="0 0 40 40"
               className="h-9 w-9 text-white"
@@ -239,6 +242,7 @@ export const HomePage: React.FC = () => {
         {/* 3. エメラルドグリーン：ひとりで練習 (PvE) */}
         <Link
           to="/pve"
+          onPointerDown={() => soundManager.unlock()}
           className="quiz-tap group relative flex items-center justify-between overflow-hidden rounded-[22px] bg-gradient-to-br from-[#059669] via-[#10b981] to-[#34d399] px-5 py-5 text-white shadow-[0_14px_28px_-12px_rgba(16,185,129,0.55)] transition active:scale-[0.985]"
         >
           <div
@@ -259,7 +263,7 @@ export const HomePage: React.FC = () => {
           </div>
 
           {/* 白線アイコン：ロボット顔 */}
-          <div className="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white/15 ring-1 ring-white/25 backdrop-blur-xs">
+          <div className="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white/15 ring-1 ring-white/25 backdrop-blur-sm">
             <svg
               viewBox="0 0 40 40"
               className="h-9 w-9 text-white"
