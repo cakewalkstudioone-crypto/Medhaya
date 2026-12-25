@@ -13,7 +13,10 @@ export const BUZZ_FLASH_EVENT = 'medhaya:buzz-flash';
 interface QuestionCardProps {
   question: Question;
   questionNumber: number;
-  totalQuestions: number;
+  /** 問題数上限があるモードでは表示（先取制などでは省略可） */
+  totalQuestions?: number;
+  /** 右上に表示するルール補足ラベル（例：「60pt先取・5ミス失格」） */
+  ruleLabel?: string;
   isSuddenDeath?: boolean;
   /** 現在表示中の文字数（全文表示・解答表示時は全文字） */
   visibleCharCount: number;
@@ -33,6 +36,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
   question,
   questionNumber,
   totalQuestions,
+  ruleLabel,
   isSuddenDeath = false,
   visibleCharCount,
   isPausedByBuzz,
@@ -85,14 +89,16 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
     ? splitQuestionWithTrigger(question.question, question.triggerWord)
     : null;
 
+  const questionCounterLabel = isSuddenDeath
+    ? 'サドンデス'
+    : totalQuestions && totalQuestions > 0
+      ? `Q.${questionNumber} / ${totalQuestions}`
+      : `Q.${questionNumber}`;
+
   return (
     <section
       key={`card-shock-${buzzFlashSeq > 0 ? 'on' : 'off'}`}
-      className={`relative flex flex-col overflow-hidden rounded-2xl border bg-white p-4 shadow-card transition-colors ${
-        showAnswer
-          ? 'min-h-[224px] flex-1 border-slate-200'
-          : 'h-[224px] shrink-0 sm:h-[244px]'
-      } ${
+      className={`relative flex min-h-[112px] flex-1 flex-col overflow-hidden rounded-2xl border bg-white p-3 shadow-card transition-colors sm:p-4 ${
         isPausedByBuzz && !showAnswer ? 'border-amber-400' : 'border-slate-200'
       } ${buzzFlashSeq > 0 ? 'animate-quiz-card-shock' : ''}`}
     >
@@ -106,14 +112,14 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
       )}
 
       {/* 上部バッジ行 */}
-      <div className="relative z-[1] flex items-center justify-between gap-2">
+      <div className="relative z-[1] flex shrink-0 items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span
-            className={`rounded-md px-2.5 py-0.5 text-xs font-black tabular-nums ${
+            className={`rounded-md px-2 py-0.5 text-xs font-black tabular-nums ${
               isSuddenDeath ? 'bg-rose-600 text-white' : 'bg-brand-600 text-white'
             }`}
           >
-            {isSuddenDeath ? 'サドンデス' : `Q.${questionNumber} / ${totalQuestions}`}
+            {questionCounterLabel}
           </span>
           <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
             {question.category}
@@ -131,21 +137,24 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
           )}
         </div>
 
-        {!showAnswer && isFullTextVisible && throughRemainingSec != null && (
+        {!showAnswer && isFullTextVisible && throughRemainingSec != null ? (
           <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-black text-slate-600 tabular-nums">
             残り {throughRemainingSec.toFixed(1)}s
           </span>
-        )}
-        {!showAnswer && isPausedByBuzz && (
+        ) : !showAnswer && isPausedByBuzz ? (
           <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-black text-amber-800">
             STOP ({clampedCount}文字)
           </span>
-        )}
+        ) : ruleLabel ? (
+          <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600 tabular-nums">
+            {ruleLabel}
+          </span>
+        ) : null}
       </div>
 
-      {/* 問題文エリア（出題中は高さ完全固定＋内部スクロールで下部ボタン座標を1pxも動かさない） */}
-      <div className="relative z-[1] mt-3 flex-1 overflow-y-auto pr-0.5">
-        <p className="text-[20px] font-black leading-[1.62] tracking-[0.01em] text-slate-900 sm:text-[21px]">
+      {/* 問題文エリア（画面高さに応じて自動伸縮＋内部スクロールで下部パネルを絶対に押し出さない） */}
+      <div className="relative z-[1] mt-2 min-h-0 flex-1 overflow-y-auto pr-0.5 sm:mt-3">
+        <p className="text-[18px] font-black leading-[1.55] tracking-[0.01em] text-slate-900 sm:text-[20px] sm:leading-[1.62]">
           {showAnswer && triggerSeg?.found ? (
             <>
               {triggerSeg.before}
@@ -167,14 +176,18 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
 
       {/* ラウンド終了後：正解・解説表示 */}
       {showAnswer && (
-        <div className="relative z-[1] mt-3 rounded-xl border border-brand-100 bg-brand-50/75 p-3.5">
+        <div className="relative z-[1] mt-2.5 max-h-[58%] shrink-0 overflow-y-auto rounded-xl border border-brand-100 bg-brand-50/75 p-3 sm:mt-3 sm:p-3.5">
           {roundOutcomeText && (
             <p className="mb-1 text-xs font-black text-brand-700">{roundOutcomeText}</p>
           )}
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <span className="text-xs font-bold text-slate-500">正解</span>
-            <span className="text-lg font-black text-slate-900">{question.displayAnswer}</span>
-            <span className="text-sm font-bold text-slate-600">({question.answerReading})</span>
+            <span className="text-base font-black text-slate-900 sm:text-lg">
+              {question.displayAnswer}
+            </span>
+            <span className="text-xs font-bold text-slate-600 sm:text-sm">
+              ({question.answerReading})
+            </span>
           </div>
           {question.aliases.length > 0 && (
             <p className="mt-0.5 text-[11px] font-medium text-slate-500">
@@ -202,7 +215,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
           className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center bg-white/65 backdrop-blur-[1px]"
         >
           {overlay.type === 'correct' ? (
-            <div className="flex h-28 w-28 items-center justify-center rounded-full border-[10px] border-emerald-500 bg-emerald-50/80 shadow-lg">
+            <div className="flex h-24 w-24 items-center justify-center rounded-full border-[9px] border-emerald-500 bg-emerald-50/80 shadow-lg sm:h-28 sm:w-28 sm:border-[10px]">
               <span className="sr-only">正解</span>
             </div>
           ) : overlay.type === 'through' ? (
@@ -210,9 +223,9 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
               {overlay.label}
             </div>
           ) : (
-            <div className="relative flex h-28 w-28 items-center justify-center">
-              <span className="absolute h-3 w-28 rotate-45 rounded-full bg-rose-500 shadow" />
-              <span className="absolute h-3 w-28 -rotate-45 rounded-full bg-rose-500 shadow" />
+            <div className="relative flex h-24 w-24 items-center justify-center sm:h-28 sm:w-28">
+              <span className="absolute h-3 w-24 rotate-45 rounded-full bg-rose-500 shadow sm:w-28" />
+              <span className="absolute h-3 w-24 -rotate-45 rounded-full bg-rose-500 shadow sm:w-28" />
               <span className="sr-only">不正解</span>
             </div>
           )}
