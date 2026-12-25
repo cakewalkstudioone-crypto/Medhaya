@@ -5,6 +5,7 @@ import { RevengeModal } from '../components/mistakes/RevengeModal';
 import { useAuth } from '../hooks/useAuth';
 import { useQuestions } from '../hooks/useQuestions';
 import { copyAnkiCsvToClipboard, downloadAnkiCsv } from '../lib/ankiExport';
+import { evaluateQuestionBadge, useQuestionStats } from '../lib/answerLogs';
 import { formatJstDateTime } from '../lib/jstDate';
 import {
   deleteMistake,
@@ -32,6 +33,7 @@ export const MistakesPage: React.FC = () => {
   const navigate = useNavigate();
   // 間違い履歴アクセス時にバックグラウンドで最新CSVを再取得
   const { questions, loading: questionsLoading } = useQuestions(true);
+  const questionStats = useQuestionStats();
 
   const [records, setRecords] = useState<MistakeRecord[]>([]);
   const [mistakesLoading, setMistakesLoading] = useState<boolean>(true);
@@ -370,6 +372,10 @@ export const MistakesPage: React.FC = () => {
             const isExpanded = expandedId === question.id;
             const seg = splitQuestionWithTrigger(question.question, question.triggerWord);
             const isBusy = busyQuestionId === question.id;
+            const difficultyBadge = evaluateQuestionBadge(
+              questionStats.get(question.id),
+              record.wrongCount,
+            );
 
             const reasonBadgeClass =
               record.lastReason === 'outbuzzed'
@@ -401,6 +407,14 @@ export const MistakesPage: React.FC = () => {
                       >
                         {MISTAKE_REASON_LABELS[record.lastReason]}
                       </span>
+                      {difficultyBadge && (
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-black ${difficultyBadge.badgeClass}`}
+                        >
+                          {difficultyBadge.type === 'hard' ? '🔥 ' : '⚠ '}
+                          {difficultyBadge.label}
+                        </span>
+                      )}
                       {record.isMastered && (
                         <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-black text-emerald-700">
                           克服済み
