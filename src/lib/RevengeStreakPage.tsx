@@ -12,6 +12,7 @@ import { ResultSummary } from '../components/game/ResultSummary';
 import { AppFrame, MuteToggleButton } from '../components/layout/AppFrame';
 import { useAuth } from '../hooks/useAuth';
 import { useQuestions } from '../hooks/useQuestions';
+import { recordUserAnswerAndStats } from '../lib/answerLogs';
 import {
   CHAR_TIME_LIMIT_MS,
   CORRECT_SCORE,
@@ -317,8 +318,21 @@ export const RevengeStreakPage: React.FC = () => {
         winnerUid,
       };
       setRoundLogs((prev) => [...prev, log]);
+
+      if (user) {
+        const myBuzz = currentRoundBuzzesRef.current.find((b) => b.uid === user.uid);
+        const outcome = myBuzz ? myBuzz.result : 'through';
+        void recordUserAnswerAndStats({
+          uid: user.uid,
+          question,
+          mode: 'revenge',
+          outcome,
+          buzzCharIndex: myBuzz ? myBuzz.charIndex : null,
+          wrongAnswer: myBuzz?.wrongAnswer,
+        });
+      }
     },
-    [],
+    [user],
   );
 
   const advanceToNextQuestion = useCallback(() => {
