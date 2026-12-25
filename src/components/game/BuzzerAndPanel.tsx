@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CHAR_TIME_LIMIT_MS,
   PANEL_COUNT,
@@ -7,6 +7,7 @@ import {
 import { generatePanelsForIndex, getRequiredAnswerLength } from '../../lib/panelGenerator';
 import { soundManager } from '../../lib/soundManager';
 import type { Question } from '../../types/quiz';
+import { BUZZ_FLASH_EVENT } from './QuestionCard';
 
 export type BuzzerPanelMode =
   | 'ready'          // 早押し可能
@@ -46,7 +47,21 @@ interface BuzzerAndPanelProps {
   nextButtonLabel?: string;
 }
 
-const DOUBLE_TAP_GUARD_MS = 110;
+const DOUBLE_TAP_GUARD_MS = 95;
+/** 早押し → 文字パネル切替直後の誤爆（即お手つき）を防ぐガード時間 */
+const PANEL_ACTIVATION_GUARD_MS = 160;
+/** 正解パネルが一瞬光って凹む演出の保持時間 */
+const CORRECT_HIT_FLASH_MS = 55;
+
+function vibrateLight(ms: number): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(ms);
+    }
+  } catch {
+    // 非対応環境（iOS Safari等）では無視
+  }
+}
 
 export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
   mode,
@@ -71,9 +86,46 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
   const requiredLength = getRequiredAnswerLength(question);
 
   const [remainingMs, setRemainingMs] = useState<number>(CHAR_TIME_LIMIT_MS);
+  const [buzzPressed, setBuzzPressed] = useState<boolean>(false);
+  const [hitPanelIdx, setHitPanelIdx] = useState<number | null>(null);
+
   const lastTapAtRef = useRef<number>(0);
+  const lastBuzzAtRef = useRef<number>(0);
+  const panelGuardUntilRef = useRef<number>(0);
+  const hitTimerRef = useRef<number | null>(null);
   const timeoutFiredForDeadlineRef = useRef<number | null>(null);
   const lastTickSecondRef = useRef<number | null>(null);
+
+  // タイマーのクリーンアップ
+  useEffect(() => {
+    return () => {
+      if (hitTimerRef.current !== null) {
+        window.clearTimeout(hitTimerRef.current);
+      }
+    };
+  }, []);
+
+  // 早押し → 文字パネル切替直後の160ms誤爆ガード設定＆状態リセット
+  useEffect(() => {
+    if (mode === 'my_answering') {
+      panelGuardUntilRef.current = performance.now() + PANEL_ACTIVATION_GUARD_MS;
+    } else {
+      panelGuardUntilRef.current = 0;
+      setHitPanelIdx(null);
+      if (hitTimerRef.current !== null) {
+        window.clearTimeout(hitTimerRef.current);
+        hitTimerRef.current = null;
+      }
+    }
+    if (mode !== 'ready') {
+      setBuzzPressed(false);
+    }
+  }, [mode, panelSeed]);
+
+  // 文字が進んだらヒット強調を解除
+  useEffect(() => {
+    setHitPanelIdx(null);
+  }, [currentCharIndex, question.id]);
 
   // 1文字ごとのカウントダウンゲージと残り2秒未満のtick音管理
   useEffect(() => {
@@ -118,6 +170,56 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
     };
   }, [mode, charDeadlineAt, onCharTimeout]);
 
+  // 楽観的UI：触れた瞬間に沈み込み・音・問題カードフラッシュ・onBuzzを同時発火
+  const fireBuzzImmediate = useCallback(() => {
+    if (mode !== 'ready') return;
+    const now = performance.now();
+    if (now - lastBuzzAtRef.current < 160) return;
+    lastBuzzAtRef.current = now;
+
+    setBuzzPressed(true);
+    soundManager.unlock();
+    soundManager.playBuzzOptimistic();
+    vibrateLight(15);
+    window.dispatchEvent(new CustomEvent(BUZZ_FLASH_EVENT));
+    onBuzz();
+  }, [mode, onBuzz]);
+
+  // PC操作対応：Space / Enter キーで早押し（長押し連打 e.repeat を無視）
+  useEffect(() => {
+    if (mode !== 'ready') return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      if (e.code !== 'Space' && e.key !== 'Enter') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      fireBuzzImmediate();
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space' || e.key === 'Enter') {
+        setBuzzPressed(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, [mode, fireBuzzImmediate]);
+
   // 1文字入力するたびに次の文字のパネル構成へ切り替え
   const panels = useMemo(() => {
     if (mode !== 'my_answering') return [];
@@ -126,13 +228,49 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
     return generatePanelsForIndex(question, currentCharIndex, PANEL_COUNT);
   }, [mode, question, currentCharIndex, answerChars.length, panelSeed]);
 
-  const handlePanelClick = (ch: string) => {
+  const handleBuzzPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    fireBuzzImmediate();
+  };
+
+  const handlePanelPointerDown = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    ch: string,
+    panelIdx: number,
+  ) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
     if (mode !== 'my_answering') return;
+
     const now = performance.now();
-    if (now - lastTapAtRef.current < DOUBLE_TAP_GUARD_MS) {
+    // 早押し直後の誤爆ガード＆高速二重入力ガード
+    if (now < panelGuardUntilRef.current) return;
+    if (now - lastTapAtRef.current < DOUBLE_TAP_GUARD_MS) return;
+    if (hitPanelIdx !== null) return;
+    lastTapAtRef.current = now;
+
+    const expectedChar = answerChars[currentCharIndex];
+    const isCorrectChar = ch === expectedChar;
+    const isFinalChar = currentCharIndex + 1 >= requiredLength;
+
+    if (isCorrectChar && !isFinalChar) {
+      // 正解文字（途中）：音程上昇タップ音＋1枚だけ一瞬光って凹む演出を挟む
+      soundManager.playTapOptimistic(currentCharIndex);
+      vibrateLight(10);
+      setHitPanelIdx(panelIdx);
+      const targetIndex = currentCharIndex;
+      hitTimerRef.current = window.setTimeout(() => {
+        hitTimerRef.current = null;
+        onTapChar(ch, targetIndex);
+      }, CORRECT_HIT_FLASH_MS);
       return;
     }
-    lastTapAtRef.current = now;
+
+    // 最終文字（即ピンポン）または誤答文字（即判定）は待機なしで発火
+    if (isCorrectChar) {
+      vibrateLight(14);
+    }
     onTapChar(ch, currentCharIndex);
   };
 
@@ -180,7 +318,7 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
     );
   };
 
-  // 1. 自分が解答中：特大入力スロット ＋ 1文字カウントダウン ＋ 特大4択パネル（2列×2段）
+  // 1. 自分が解答中：特大入力スロット ＋ 1文字カウントダウン ＋ 立体文字パネル
   if (mode === 'my_answering') {
     const isFourChoice = panels.length <= 4;
 
@@ -207,26 +345,32 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
           </span>
         </div>
 
-        {/* 文字パネル（4択時は2列×2段の特大ボタン） */}
+        {/* 文字パネル（次文字切替時に65msポップイン・正解タップ時は1枚だけ一瞬光って凹む） */}
         <div
-          className={`mt-3 grid ${
+          key={`panel-group-${panelSeed}-${currentCharIndex}`}
+          className={`animate-quiz-panel-pop mt-3 grid pb-1 ${
             isFourChoice ? 'grid-cols-2 gap-2.5' : 'grid-cols-4 gap-2'
           }`}
         >
-          {panels.map((ch, idx) => (
-            <button
-              key={`${currentCharIndex}-${idx}-${ch}`}
-              type="button"
-              onClick={() => handlePanelClick(ch)}
-              className={`quiz-tap flex items-center justify-center rounded-2xl border-2 border-slate-200 bg-slate-50 font-black text-slate-900 shadow-sm transition active:scale-95 active:border-brand-500 active:bg-brand-50 active:text-brand-700 ${
-                isFourChoice
-                  ? 'h-[74px] min-h-[74px] text-4xl sm:h-20'
-                  : 'h-14 min-h-[56px] text-2xl'
-              }`}
-            >
-              {ch}
-            </button>
-          ))}
+          {panels.map((ch, idx) => {
+            const isHit = hitPanelIdx === idx;
+            return (
+              <button
+                key={`${currentCharIndex}-${idx}-${ch}`}
+                type="button"
+                onPointerDown={(e) => handlePanelPointerDown(e, ch, idx)}
+                className={`quiz-tap quiz-key-3d flex items-center justify-center rounded-2xl border-2 border-slate-200 bg-slate-50 font-black text-slate-900 ${
+                  isHit ? 'is-hit' : ''
+                } ${
+                  isFourChoice
+                    ? 'h-[74px] min-h-[74px] text-4xl sm:h-20'
+                    : 'h-14 min-h-[56px] text-2xl'
+                }`}
+              >
+                {ch}
+              </button>
+            );
+          })}
         </div>
       </div>
     );
@@ -263,7 +407,12 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
         {onSkipToNext ? (
           <button
             type="button"
-            onClick={onSkipToNext}
+            onPointerDown={(e) => {
+              if (e.pointerType === 'mouse' && e.button !== 0) return;
+              e.preventDefault();
+              soundManager.unlock();
+              onSkipToNext();
+            }}
             className="quiz-tap flex h-16 w-full items-center justify-center rounded-2xl bg-brand-600 text-lg font-black text-white shadow-sm transition active:translate-y-0.5 active:bg-brand-700"
           >
             {nextButtonLabel}
@@ -288,7 +437,7 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
 
     return (
       <div
-        className={`flex h-36 flex-col items-center justify-center rounded-2xl border-2 px-4 text-center ${toneClass}`}
+        className={`flex h-40 flex-col items-center justify-center rounded-2xl border-2 px-4 text-center ${toneClass}`}
       >
         <span className="text-lg font-black">{lockedTitle ?? '解答権ロック中'}</span>
         <span className="mt-1 text-xs font-bold opacity-85">
@@ -298,17 +447,24 @@ export const BuzzerAndPanel: React.FC<BuzzerAndPanelProps> = ({
     );
   }
 
-  // 5. 待機時：特大の早押しボタン
+  // 5. 待機時：特大の立体早押しボタン（onPointerDown即時発火＋PC Space/Enter対応）
   return (
-    <button
-      type="button"
-      onClick={onBuzz}
-      className="quiz-tap flex h-40 w-full flex-col items-center justify-center rounded-2xl border-2 border-amber-300 bg-gradient-to-b from-amber-400 to-amber-500 text-amber-950 shadow-buzzer transition active:translate-y-1 active:shadow-none"
-    >
-      <span className="text-4xl font-black tracking-wider drop-shadow-sm">早押し！</span>
-      <span className="mt-1.5 text-sm font-bold text-amber-950/80">
-        わかった瞬間にタップ
-      </span>
-    </button>
+    <div className="pb-2">
+      <button
+        type="button"
+        onPointerDown={handleBuzzPointerDown}
+        onPointerUp={() => setBuzzPressed(false)}
+        onPointerCancel={() => setBuzzPressed(false)}
+        onPointerLeave={() => setBuzzPressed(false)}
+        className={`quiz-tap quiz-buzzer-3d flex h-40 w-full flex-col items-center justify-center rounded-2xl border-2 border-amber-300 bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 text-amber-950 ${
+          buzzPressed ? 'is-pressed' : ''
+        }`}
+      >
+        <span className="text-4xl font-black tracking-wider drop-shadow-sm">早押し！</span>
+        <span className="mt-1.5 text-sm font-bold text-amber-950/80">
+          わかった瞬間にタップ（PC: Space / Enter）
+        </span>
+      </button>
+    </div>
   );
 };
