@@ -17,15 +17,17 @@ service cloud.firestore {
       ];
     }
 
-    // ユーザープロフィール（本人のみ読み書き可。emailの重複保存を禁止）
+    // ユーザープロフィール（ログイン済みなら公開プロフィール閲覧可・書き込みは本人のみ。email保存禁止）
     match /users/{uid} {
-      allow read: if isOwner(uid);
+      allow read: if isSignedIn();
       allow create, update: if isOwner(uid)
         && !('email' in request.resource.data)
         && request.resource.data.nickname is string
         && request.resource.data.nickname.size() >= 2
         && request.resource.data.nickname.size() <= 12
         && request.resource.data.iconId is string
+        && (!('bio' in request.resource.data)
+          || (request.resource.data.bio is string && request.resource.data.bio.size() <= 100))
         && request.resource.data.rating is number
         && request.resource.data.wins is number
         && request.resource.data.losses is number
@@ -35,6 +37,28 @@ service cloud.firestore {
         && request.resource.data.loginStreak is number
         && request.resource.data.lastLoginDateJst is string;
       allow delete: if isOwner(uid);
+
+      // フォロー中リスト（閲覧はログイン済みユーザー可、追加・削除は本人のみ）
+      match /following/{targetUid} {
+        allow read: if isSignedIn();
+        allow create, update: if isOwner(uid)
+          && targetUid != uid
+          && request.resource.data.targetUid == targetUid
+          && request.resource.data.createdAt is number;
+        allow delete: if isOwner(uid);
+      }
+
+      // フォロワーリスト（閲覧はログイン済みユーザー可、追加はフォロー元本人、削除はフォロー元または対象本人）
+      match /followers/{followerUid} {
+        allow read: if isSignedIn();
+        allow create, update: if isSignedIn()
+          && request.auth.uid == followerUid
+          && uid != followerUid
+          && request.resource.data.followerUid == followerUid
+          && request.resource.data.createdAt is number;
+        allow delete: if isSignedIn()
+          && (request.auth.uid == followerUid || isOwner(uid));
+      }
 
       // 間違い履歴（本人のみ読み書き可）
       match /mistakes/{questionId} {
