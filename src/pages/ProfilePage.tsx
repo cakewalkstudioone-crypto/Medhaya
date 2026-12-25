@@ -1,20 +1,29 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   isCustomAvatarUrl,
   PRESET_ICONS,
   PresetAvatar,
 } from '../components/icons/PresetIcons';
 import { AppFrame, MuteToggleButton } from '../components/layout/AppFrame';
+import {
+  FollowListModal,
+  type SocialModalMode,
+} from '../components/social/FollowListModal';
 import { useAuth } from '../hooks/useAuth';
+import { copyTextToClipboard } from '../lib/csvFormatter';
+import { fetchFollowSummary } from '../lib/followService';
 import { getRankByRating } from '../lib/gameConfig';
 import { formatJstDateTime } from '../lib/jstDate';
 import {
+  BIO_MAX_LENGTH,
   calculateWinRatePercent,
   createAvatarDataUrl,
   NICKNAME_MAX_LENGTH,
   NICKNAME_MIN_LENGTH,
+  updateUserBio,
   updateUserIcon,
   updateUserNickname,
+  validateBio,
   validateNickname,
 } from '../lib/userProfile';
 
@@ -26,12 +35,37 @@ export const ProfilePage: React.FC = () => {
   const [nicknameDraft, setNicknameDraft] = useState<string>('');
   const [editingIcon, setEditingIcon] = useState<boolean>(false);
   const [iconDraft, setIconDraft] = useState<string>('');
+  const [editingBio, setEditingBio] = useState<boolean>(false);
+  const [bioDraft, setBioDraft] = useState<string>('');
   const [processingImage, setProcessingImage] = useState<boolean>(false);
   const [actionMessage, setActionMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null,
   );
   const [saving, setSaving] = useState<boolean>(false);
   const [loggingOut, setLoggingOut] = useState<boolean>(false);
+
+  // フォロー・フォロワー状態
+  const [followingUids, setFollowingUids] = useState<string[]>([]);
+  const [followerUids, setFollowerUids] = useState<string[]>([]);
+  const [socialModalOpen, setSocialModalOpen] = useState<boolean>(false);
+  const [socialModalMode, setSocialModalMode] = useState<SocialModalMode>('following');
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    void fetchFollowSummary(user.uid)
+      .then((summary) => {
+        if (cancelled) return;
+        setFollowingUids(summary.followingUids);
+        setFollowerUids(summary.followerUids);
+      })
+      .catch((err) => {
+        console.warn('[MedHaya] フォロー情報取得エラー:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   if (!user || !profile) {
     return null;
@@ -43,6 +77,7 @@ export const ProfilePage: React.FC = () => {
   const openNicknameEditor = () => {
     setActionMessage(null);
     setEditingIcon(false);
+    setEditingBio(false);
     setNicknameDraft(profile.nickname);
     setEditingNickname(true);
   };
@@ -50,8 +85,31 @@ export const ProfilePage: React.FC = () => {
   const openIconEditor = () => {
     setActionMessage(null);
     setEditingNickname(false);
+    setEditingBio(false);
     setIconDraft(profile.iconId);
     setEditingIcon(true);
+  };
+
+  const openBioEditor = () => {
+    setActionMessage(null);
+    setEditingNickname(false);
+    setEditingIcon(false);
+    setBioDraft(profile.bio);
+    setEditingBio(true);
+  };
+
+  const openSocialModal = (mode: SocialModalMode) => {
+    setSocialModalMode(mode);
+    setSocialModalOpen(true);
+  };
+
+  const handleCopyMyId = async () => {
+    const ok = await copyTextToClipboard(user.uid);
+    setActionMessage(
+      ok
+        ? { type: 'ok', text: 'ユーザーIDをコピーしました。' }
+        : { type: 'err', text: 'コピーに失敗しました。' },
+    );
   };
 
   const handleSaveNickname = async (e: React.FormEvent) => {
@@ -108,6 +166,27 @@ export const ProfilePage: React.FC = () => {
     }
   };
 
+  const handleSaveBio = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionMessage(null);
+    const validation = validateBio(bioDraft);
+    if (!validation.ok) {
+      setActionMessage({ type: 'err', text: validation.error });
+      return;
+    }
+    setSaving(true);
+    try {
+      await updateUserBio(user.uid, validation.value);
+      setEditingBio(false);
+      setActionMessage({ type: 'ok', text: '自己紹介を更新しました。' });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : '自己紹介の更新に失敗しました。';
+      setActionMessage({ type: 'err', text: msg });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleLogout = async () => {
     setLoggingOut(true);
     try {
@@ -131,18 +210,72 @@ export const ProfilePage: React.FC = () => {
         <div className="flex items-center gap-3.5">
           <PresetAvatar iconId={profile.iconId} size={56} className="shadow-sm ring-2 ring-slate-100" />
           <div className="min-w-0 flex-1">
-            <p className="text-[11px] font-bold text-slate-400">アカウント情報</p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-bold text-slate-400">アカウント情報</p>
+              <button
+                type="button"
+                onClick={() => void handleCopyMyId()}
+                className="quiz-tap rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600 active:bg-slate-200"
+              >
+                IDコピー
+              </button>
+            </div>
             <p className="truncate text-lg font-black text-slate-800">{profile.nickname}</p>
+            <div className="mt-1 flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => openSocialModal('following')}
+                className="quiz-tap text-xs font-bold text-slate-600 active:opacity-70"
+              >
+                <span className="font-black text-slate-900 tabular-nums">
+                  {followingUids.length}
+                </span>{' '}
+                フォロー中
+              </button>
+              <button
+                type="button"
+                onClick={() => openSocialModal('followers')}
+                className="quiz-tap text-xs font-bold text-slate-600 active:opacity-70"
+              >
+                <span className="font-black text-slate-900 tabular-nums">
+                  {followerUids.length}
+                </span>{' '}
+                フォロワー
+              </button>
+            </div>
           </div>
         </div>
 
-        <div className="mt-3.5 grid grid-cols-2 gap-2">
+        {/* 自己紹介表示 */}
+        <div className="mt-3 rounded-xl bg-slate-50 px-3 py-2.5">
+          <div className="flex items-center justify-between">
+            <p className="text-[10px] font-bold text-slate-400">自己紹介（公開）</p>
+            <button
+              type="button"
+              onClick={openBioEditor}
+              className="quiz-tap text-[11px] font-bold text-brand-600 active:opacity-70"
+            >
+              編集
+            </button>
+          </div>
+          {profile.bio ? (
+            <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-700">
+              {profile.bio}
+            </p>
+          ) : (
+            <p className="mt-1 text-xs text-slate-400">
+              自己紹介が未設定です（得意科目や目標など）
+            </p>
+          )}
+        </div>
+
+        <div className="mt-3 grid grid-cols-3 gap-2">
           <button
             type="button"
             onClick={openNicknameEditor}
             className="quiz-tap rounded-xl border border-slate-200 bg-slate-50 py-2.5 text-xs font-bold text-slate-700 transition active:bg-slate-100"
           >
-            ニックネーム変更
+            名前変更
           </button>
           <button
             type="button"
@@ -150,6 +283,13 @@ export const ProfilePage: React.FC = () => {
             className="quiz-tap rounded-xl border border-slate-200 bg-slate-50 py-2.5 text-xs font-bold text-slate-700 transition active:bg-slate-100"
           >
             アイコン変更
+          </button>
+          <button
+            type="button"
+            onClick={() => openSocialModal('search')}
+            className="quiz-tap rounded-xl border border-brand-200 bg-brand-50 py-2.5 text-xs font-black text-brand-700 transition active:bg-brand-100"
+          >
+            ユーザー検索
           </button>
         </div>
 
@@ -175,6 +315,44 @@ export const ProfilePage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setEditingNickname(false)}
+                className="quiz-tap rounded-lg px-3 py-1.5 text-xs font-bold text-slate-500"
+              >
+                キャンセル
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="quiz-tap rounded-lg bg-brand-600 px-3.5 py-1.5 text-xs font-bold text-white disabled:opacity-60"
+              >
+                {saving ? '保存中...' : '保存'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {editingBio && (
+          <form onSubmit={handleSaveBio} className="mt-3.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <div className="flex items-center justify-between">
+              <label htmlFor="edit-bio" className="text-xs font-bold text-slate-700">
+                自己紹介
+              </label>
+              <span className="text-[11px] text-slate-400 tabular-nums">
+                {bioDraft.length}/{BIO_MAX_LENGTH}
+              </span>
+            </div>
+            <textarea
+              id="edit-bio"
+              rows={3}
+              maxLength={BIO_MAX_LENGTH}
+              value={bioDraft}
+              onChange={(e) => setBioDraft(e.target.value)}
+              placeholder="例：医学部4年。循環器と神経内科を勉強中です！"
+              className="mt-1.5 w-full resize-none rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs leading-relaxed text-slate-800 outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-100"
+            />
+            <div className="mt-2.5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingBio(false)}
                 className="quiz-tap rounded-lg px-3 py-1.5 text-xs font-bold text-slate-500"
               >
                 キャンセル
@@ -354,6 +532,16 @@ export const ProfilePage: React.FC = () => {
           </div>
         </div>
       </section>
+
+      <FollowListModal
+        open={socialModalOpen}
+        initialMode={socialModalMode}
+        allowSearch
+        myUid={user.uid}
+        followingUids={followingUids}
+        followerUids={followerUids}
+        onClose={() => setSocialModalOpen(false)}
+      />
     </AppFrame>
   );
 };
