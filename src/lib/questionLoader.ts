@@ -8,6 +8,13 @@ interface StoredQuestionCache {
   questions: Question[];
 }
 
+interface SingleCsvFetchOutcome {
+  url: string;
+  questions: Question[];
+  skippedCount: number;
+  warnings: string[];
+}
+
 let memoryCache: QuestionLoadResult | null = null;
 let inflightPromise: Promise<QuestionLoadResult> | null = null;
 
@@ -41,13 +48,40 @@ function writeLocalCache(questions: Question[]): void {
   }
 }
 
+async function fetchAndParseSingleCsv(url: string): Promise<SingleCsvFetchOutcome> {
+  const response = await fetch(url, {
+    cache: 'no-cache',
+  });
+
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} ${response.statusText}`);
+  }
+
+  const csvText = await response.text();
+  const parsed = parseQuestionsCsv(csvText);
+
+  return {
+    url,
+    questions: parsed.questions,
+    skippedCount: parsed.skippedCount,
+    warnings: parsed.warnings,
+  };
+}
+
+function getConfiguredCsvUrls(): readonly string[] {
+  const urls = APP_CONFIG.QUESTIONS_CSV_URLS.map((u) => u.trim()).filter((u) => u.length > 0);
+  if (urls.length > 0) return urls;
+  return [APP_CONFIG.QUESTIONS_CSV_URL];
+}
+
 export interface LoadQuestionsOptions {
   forceRefresh?: boolean;
 }
 
 /**
- * ブラウザから直接CSVを取得し、メモリ・localStorageへキャッシュする。
- * 失敗時は ①localStorageキャッシュ → ②アプリ内蔵サンプルデータ の順にフォールバック。
+ * ブラウザから設定済みの全CSVを並列取得・結合し、メモリ・localStorageへキャッシュする。
+ * 一部ファイルの取得失敗時は成功分のみで続行し警告を記録。
+ * 全ファイル失敗または有効問題0件時は ①localStorageキャッシュ → ②アプリ内蔵サンプルデータ の順にフォールバック。
  */
 export async function loadQuestions(
   options: LoadQuestionsOptions = {},
@@ -64,27 +98,56 @@ export async function loadQuestions(
 
   inflightPromise = (async (): Promise<QuestionLoadResult> => {
     try {
-      const response = await fetch(APP_CONFIG.QUESTIONS_CSV_URL, {
-        cache: 'no-cache',
+      const urls = getConfiguredCsvUrls();
+      const settled = await Promise.allSettled(urls.map((url) => fetchAndParseSingleCsv(url)));
+
+      const mergedQuestions: Question[] = [];
+      const seenIds = new Set<string>();
+      const warnings: string[] = [];
+      let totalSkipped = 0;
+      let successFileCount = 0;
+      const showFileTag = urls.length > 1;
+
+      settled.forEach((outcome, index) => {
+        const url = urls[index];
+        if (outcome.status === 'rejected') {
+          const reason =
+            outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+          warnings.push(`[${url}] 取得失敗: ${reason}`);
+          console.warn(`[MedHaya] CSV取得失敗 (${url}): ${reason}`);
+          return;
+        }
+
+        successFileCount += 1;
+        const { questions, skippedCount, warnings: fileWarnings } = outcome.value;
+        totalSkipped += skippedCount;
+
+        for (const w of fileWarnings) {
+          warnings.push(showFileTag ? `[${url}] ${w}` : w);
+        }
+
+        for (const q of questions) {
+          if (seenIds.has(q.id)) {
+            totalSkipped += 1;
+            warnings.push(`[${url}] 重複ID "${q.id}" をスキップしました。`);
+            continue;
+          }
+          seenIds.add(q.id);
+          mergedQuestions.push(q);
+        }
       });
 
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status} ${response.statusText}`);
+      if (successFileCount === 0 || mergedQuestions.length === 0) {
+        const detail = warnings.length > 0 ? warnings.join(' / ') : '有効な問題行が0件でした。';
+        throw new Error(detail);
       }
 
-      const csvText = await response.text();
-      const parsed = parseQuestionsCsv(csvText);
-
-      if (parsed.questions.length === 0) {
-        throw new Error('有効な問題行が0件でした。');
-      }
-
-      writeLocalCache(parsed.questions);
+      writeLocalCache(mergedQuestions);
       const result: QuestionLoadResult = {
-        questions: parsed.questions,
+        questions: mergedQuestions,
         source: 'network',
-        skippedCount: parsed.skippedCount,
-        warnings: parsed.warnings,
+        skippedCount: totalSkipped,
+        warnings,
         loadedAt: Date.now(),
       };
       memoryCache = result;
