@@ -24,6 +24,7 @@ import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { RevengeStreakPage } from './pages/RevengeStreakPage';
 import { RoomLobbyPage } from './pages/RoomLobbyPage';
 import { SignupPage } from './pages/SignupPage';
+import { UserProfilePage } from './pages/UserProfilePage';
 
 const FullScreenLoader: React.FC<{ message?: string }> = ({ message = '読み込み中...' }) => (
   <AppFrame bodyClassName="items-center justify-center p-6 text-center">
@@ -175,6 +176,14 @@ const AppRoutes: React.FC = () => {
         element={
           <ProtectedRoute>
             <ProfilePage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/user/:uid"
+        element={
+          <ProtectedRoute>
+            <UserProfilePage />
           </ProtectedRoute>
         }
       />
