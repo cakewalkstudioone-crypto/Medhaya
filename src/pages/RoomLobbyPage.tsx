@@ -7,15 +7,23 @@ import { useQuestions } from '../hooks/useQuestions';
 import { useRoom, useRoomPresence } from '../hooks/useRoom';
 import { copyTextToClipboard } from '../lib/csvFormatter';
 import {
-  MAX_CUSTOM_QUESTIONS,
+  CORRECT_SCORE,
+  DEFAULT_MAX_MISTAKES,
+  DEFAULT_WIN_SCORE,
+  MAX_MAX_MISTAKES,
+  MAX_MISTAKES_PRESETS,
   MAX_MULTI_PLAYERS,
-  MIN_CUSTOM_QUESTIONS,
+  MAX_WIN_SCORE,
   MIN_MULTI_PLAYERS,
-  MULTI_QUESTION_COUNTS,
+  MIN_WIN_SCORE,
+  WIN_SCORE_PRESETS,
 } from '../lib/gameConfig';
 import {
   buildInviteUrl,
   createMultiRoom,
+  formatRuleLabel,
+  getRoomMaxMistakes,
+  getRoomWinScore,
   isValidRoomId,
   joinRoomAsPlayer,
   normalizeRoomIdInput,
@@ -25,8 +33,12 @@ import {
 } from '../lib/roomService';
 import { soundManager } from '../lib/soundManager';
 
-function isPresetMultiCount(count: number): boolean {
-  return (MULTI_QUESTION_COUNTS as readonly number[]).includes(count);
+function isPresetWinScore(score: number): boolean {
+  return (WIN_SCORE_PRESETS as readonly number[]).includes(score);
+}
+
+function isPresetMaxMistakes(limit: number): boolean {
+  return (MAX_MISTAKES_PRESETS as readonly number[]).includes(limit);
 }
 
 export const RoomLobbyPage: React.FC = () => {
@@ -51,23 +63,34 @@ export const RoomLobbyPage: React.FC = () => {
   const [copyMessage, setCopyMessage] = useState<string | null>(null);
   const [starting, setStarting] = useState<boolean>(false);
 
-  // 任意問題数UIステート
-  const [showCustomCount, setShowCustomCount] = useState<boolean>(false);
-  const [customCountInput, setCustomCountInput] = useState<string>('15');
+  // 任意ルールUIステート（先取点・失格ミス数）
+  const [showCustomWinScore, setShowCustomWinScore] = useState<boolean>(false);
+  const [customWinScoreInput, setCustomWinScoreInput] = useState<string>('80');
+  const [showCustomMaxMistakes, setShowCustomMaxMistakes] = useState<boolean>(false);
+  const [customMaxMistakesInput, setCustomMaxMistakesInput] = useState<string>('4');
 
   const isMeInRoom = Boolean(room && user && room.players[user.uid]);
 
   useRoomPresence(validRoomId, user?.uid, Boolean(validRoomId && isMeInRoom));
 
-  // ルームの問題数がプリセット以外の値になっていたら任意入力欄へ同期
+  // ルームの先取点・失格ミス数がプリセット以外の値なら任意入力欄へ同期
   useEffect(() => {
     if (!room) return;
-    const total = room.settings.totalQuestions;
-    if (!isPresetMultiCount(total)) {
-      setShowCustomCount(true);
-      setCustomCountInput(String(total));
+    const winScore = getRoomWinScore(room.settings);
+    if (!isPresetWinScore(winScore)) {
+      setShowCustomWinScore(true);
+      setCustomWinScoreInput(String(winScore));
     }
-  }, [room?.settings.totalQuestions]);
+  }, [room?.settings.winScore]);
+
+  useEffect(() => {
+    if (!room) return;
+    const maxMistakes = getRoomMaxMistakes(room.settings);
+    if (!isPresetMaxMistakes(maxMistakes)) {
+      setShowCustomMaxMistakes(true);
+      setCustomMaxMistakesInput(String(maxMistakes));
+    }
+  }, [room?.settings.maxMistakes]);
 
   // ルームに入室（未参加かつ定員内なら自動参加）
   useEffect(() => {
@@ -114,15 +137,25 @@ export const RoomLobbyPage: React.FC = () => {
     }
   }, [navigate, room, user, validRoomId]);
 
-  const parsedCustomCount = useMemo(() => {
-    const trimmed = customCountInput.trim();
+  const parsedCustomWinScore = useMemo(() => {
+    const trimmed = customWinScoreInput.trim();
     if (!/^\d+$/.test(trimmed)) return null;
     const value = Number(trimmed);
-    if (!Number.isInteger(value) || value < MIN_CUSTOM_QUESTIONS || value > MAX_CUSTOM_QUESTIONS) {
+    if (!Number.isInteger(value) || value < MIN_WIN_SCORE || value > MAX_WIN_SCORE) {
       return null;
     }
     return value;
-  }, [customCountInput]);
+  }, [customWinScoreInput]);
+
+  const parsedCustomMaxMistakes = useMemo(() => {
+    const trimmed = customMaxMistakesInput.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const value = Number(trimmed);
+    if (!Number.isInteger(value) || value < 1 || value > MAX_MAX_MISTAKES) {
+      return null;
+    }
+    return value;
+  }, [customMaxMistakesInput]);
 
   const handleCreateRoom = async () => {
     if (!user || !profile) return;
@@ -130,12 +163,16 @@ export const RoomLobbyPage: React.FC = () => {
     setEntryError(null);
     setCreating(true);
     try {
-      const newId = await createMultiRoom({
-        uid: user.uid,
-        nickname: profile.nickname,
-        iconId: profile.iconId,
-        rating: profile.rating,
-      });
+      const newId = await createMultiRoom(
+        {
+          uid: user.uid,
+          nickname: profile.nickname,
+          iconId: profile.iconId,
+          rating: profile.rating,
+        },
+        DEFAULT_WIN_SCORE,
+        DEFAULT_MAX_MISTAKES,
+      );
       navigate(`/room/${newId}`, { replace: true });
     } catch (err) {
       setEntryError(
@@ -197,42 +234,84 @@ export const RoomLobbyPage: React.FC = () => {
     });
   };
 
-  const handleChangeQuestionCount = (count: number) => {
+  // 先取点ハンドラ
+  const handleChangeWinScore = (score: number) => {
     if (!room || !user || room.hostUid !== user.uid) return;
     void updateMultiRoomSettings(room.roomId, {
       ...room.settings,
-      totalQuestions: count,
+      winScore: score,
     });
   };
 
-  const handleSelectPresetCount = (count: number) => {
-    setShowCustomCount(false);
-    handleChangeQuestionCount(count);
+  const handleSelectPresetWinScore = (score: number) => {
+    setShowCustomWinScore(false);
+    handleChangeWinScore(score);
   };
 
-  const handleSelectCustomMode = () => {
+  const handleSelectCustomWinScoreMode = () => {
     if (!room || !user || room.hostUid !== user.uid) return;
-    setShowCustomCount(true);
-    if (parsedCustomCount !== null) {
-      handleChangeQuestionCount(parsedCustomCount);
+    setShowCustomWinScore(true);
+    if (parsedCustomWinScore !== null) {
+      handleChangeWinScore(parsedCustomWinScore);
     }
   };
 
-  const handleCustomCountChange = (raw: string) => {
-    setCustomCountInput(raw);
+  const handleCustomWinScoreChange = (raw: string) => {
+    setCustomWinScoreInput(raw);
     const trimmed = raw.trim();
     if (!/^\d+$/.test(trimmed)) return;
     const val = Number(trimmed);
-    if (Number.isInteger(val) && val >= MIN_CUSTOM_QUESTIONS && val <= MAX_CUSTOM_QUESTIONS) {
-      handleChangeQuestionCount(val);
+    if (Number.isInteger(val) && val >= MIN_WIN_SCORE && val <= MAX_WIN_SCORE) {
+      handleChangeWinScore(val);
     }
   };
 
-  const adjustCustomCount = (delta: number) => {
-    const base = parsedCustomCount ?? room?.settings.totalQuestions ?? 10;
-    const next = Math.min(MAX_CUSTOM_QUESTIONS, Math.max(MIN_CUSTOM_QUESTIONS, base + delta));
-    setCustomCountInput(String(next));
-    handleChangeQuestionCount(next);
+  const adjustCustomWinScore = (delta: number) => {
+    const base =
+      parsedCustomWinScore ?? (room ? getRoomWinScore(room.settings) : DEFAULT_WIN_SCORE);
+    const next = Math.min(MAX_WIN_SCORE, Math.max(MIN_WIN_SCORE, base + delta));
+    setCustomWinScoreInput(String(next));
+    handleChangeWinScore(next);
+  };
+
+  // 失格ミス数ハンドラ
+  const handleChangeMaxMistakes = (limit: number) => {
+    if (!room || !user || room.hostUid !== user.uid) return;
+    void updateMultiRoomSettings(room.roomId, {
+      ...room.settings,
+      maxMistakes: limit,
+    });
+  };
+
+  const handleSelectPresetMaxMistakes = (limit: number) => {
+    setShowCustomMaxMistakes(false);
+    handleChangeMaxMistakes(limit);
+  };
+
+  const handleSelectCustomMaxMistakesMode = () => {
+    if (!room || !user || room.hostUid !== user.uid) return;
+    setShowCustomMaxMistakes(true);
+    if (parsedCustomMaxMistakes !== null) {
+      handleChangeMaxMistakes(parsedCustomMaxMistakes);
+    }
+  };
+
+  const handleCustomMaxMistakesChange = (raw: string) => {
+    setCustomMaxMistakesInput(raw);
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return;
+    const val = Number(trimmed);
+    if (Number.isInteger(val) && val >= 1 && val <= MAX_MAX_MISTAKES) {
+      handleChangeMaxMistakes(val);
+    }
+  };
+
+  const adjustCustomMaxMistakes = (delta: number) => {
+    const fallback = room ? getRoomMaxMistakes(room.settings) : DEFAULT_MAX_MISTAKES;
+    const base = parsedCustomMaxMistakes ?? (fallback > 0 ? fallback : DEFAULT_MAX_MISTAKES);
+    const next = Math.min(MAX_MAX_MISTAKES, Math.max(1, base + delta));
+    setCustomMaxMistakesInput(String(next));
+    handleChangeMaxMistakes(next);
   };
 
   const handleToggleReady = () => {
@@ -288,7 +367,7 @@ export const RoomLobbyPage: React.FC = () => {
         <section className="rounded-2xl bg-white p-5 shadow-card">
           <h2 className="text-base font-black text-slate-800">ルームを新しく作る</h2>
           <p className="mt-1 text-xs leading-relaxed text-slate-500">
-            6桁のルームIDと招待URLを自動発行します（最大 {MAX_MULTI_PLAYERS} 人・レート変動なし）。
+            6桁のルームIDと招待URLを自動発行します（最大 {MAX_MULTI_PLAYERS} 人・初期ルール {DEFAULT_WIN_SCORE}pt先取／{DEFAULT_MAX_MISTAKES}ミス失格・変更可）。
           </p>
           <button
             type="button"
@@ -385,8 +464,19 @@ export const RoomLobbyPage: React.FC = () => {
     room.settings.categories.length === 0
       ? questions.length
       : questions.filter((q) => room.settings.categories.includes(q.category)).length;
-  const isCustomActive = showCustomCount || !isPresetMultiCount(room.settings.totalQuestions);
-  const isCustomInvalid = isHost && isCustomActive && parsedCustomCount === null;
+
+  const currentWinScore = getRoomWinScore(room.settings);
+  const currentMaxMistakes = getRoomMaxMistakes(room.settings);
+  const currentRuleLabel = formatRuleLabel(currentWinScore, currentMaxMistakes);
+
+  const isCustomWinScoreActive = showCustomWinScore || !isPresetWinScore(currentWinScore);
+  const isCustomMaxMistakesActive =
+    showCustomMaxMistakes || !isPresetMaxMistakes(currentMaxMistakes);
+
+  const isRuleInvalid =
+    isHost &&
+    ((isCustomWinScoreActive && parsedCustomWinScore === null) ||
+      (isCustomMaxMistakesActive && parsedCustomMaxMistakes === null));
 
   const header = (
     <header className="sticky top-0 z-10 flex items-center justify-between bg-emerald-600 px-3.5 py-3 text-white shadow-sm">
@@ -397,7 +487,9 @@ export const RoomLobbyPage: React.FC = () => {
       >
         ← 退出
       </button>
-      <h1 className="text-base font-black">ルーム待機（{playerList.length}/{room.settings.maxPlayers}）</h1>
+      <h1 className="text-base font-black">
+        ルーム待機（{playerList.length}/{room.settings.maxPlayers}）
+      </h1>
       <MuteToggleButton className="bg-white/15 text-white active:bg-white/25" />
     </header>
   );
@@ -485,12 +577,17 @@ export const RoomLobbyPage: React.FC = () => {
 
       {/* ルーム設定（ホストのみ変更可） */}
       <section className="rounded-2xl bg-white p-4 shadow-card">
-        <div className="flex items-center justify-between">
-          <p className="text-xs font-bold text-slate-500">出題設定</p>
-          {!isHost && (
-            <span className="text-[11px] font-bold text-slate-400">ホストが設定中</span>
-          )}
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-xs font-bold text-slate-500">出題・勝敗ルール設定</p>
+          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-black text-emerald-700 tabular-nums">
+            {currentRuleLabel}
+          </span>
         </div>
+        {!isHost && (
+          <p className="mt-1 text-[11px] font-bold text-slate-400">
+            ※ ルールはホストが変更できます
+          </p>
+        )}
 
         <p className="mt-2.5 text-[11px] font-bold text-slate-500">ジャンル</p>
         <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -524,23 +621,27 @@ export const RoomLobbyPage: React.FC = () => {
           })}
         </div>
 
-        <p className="mt-3 text-[11px] font-bold text-slate-500">問題数</p>
-        <div className="mt-1.5 grid grid-cols-3 gap-2">
-          {MULTI_QUESTION_COUNTS.map((cnt) => {
-            const active = !isCustomActive && room.settings.totalQuestions === cnt;
+        {/* 先取点 */}
+        <div className="mt-3.5 flex items-center justify-between">
+          <p className="text-[11px] font-bold text-slate-500">先取点（勝利スコア）</p>
+          <span className="text-[10px] font-bold text-slate-400">正解 +{CORRECT_SCORE}pt</span>
+        </div>
+        <div className="mt-1.5 grid grid-cols-4 gap-2">
+          {WIN_SCORE_PRESETS.map((scoreVal) => {
+            const active = !isCustomWinScoreActive && currentWinScore === scoreVal;
             return (
               <button
-                key={cnt}
+                key={scoreVal}
                 type="button"
                 disabled={!isHost}
-                onClick={() => handleSelectPresetCount(cnt)}
-                className={`quiz-tap rounded-xl border-2 py-2 text-sm font-black tabular-nums transition disabled:opacity-80 ${
+                onClick={() => handleSelectPresetWinScore(scoreVal)}
+                className={`quiz-tap rounded-xl border-2 py-2 text-xs font-black tabular-nums transition disabled:opacity-80 ${
                   active
                     ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
                     : 'border-slate-200 bg-slate-50 text-slate-600'
                 }`}
               >
-                {cnt} 問
+                {scoreVal}pt
               </button>
             );
           })}
@@ -548,83 +649,152 @@ export const RoomLobbyPage: React.FC = () => {
           <button
             type="button"
             disabled={!isHost}
-            onClick={handleSelectCustomMode}
-            className={`quiz-tap rounded-xl border-2 py-2 text-sm font-black transition disabled:opacity-80 ${
-              isCustomActive
+            onClick={handleSelectCustomWinScoreMode}
+            className={`quiz-tap rounded-xl border-2 py-2 text-xs font-black transition disabled:opacity-80 ${
+              isCustomWinScoreActive
                 ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
                 : 'border-slate-200 bg-slate-50 text-slate-600'
             }`}
           >
-            {!isHost && isCustomActive ? `任意 (${room.settings.totalQuestions}問)` : '任意'}
+            {!isHost && isCustomWinScoreActive ? `${currentWinScore}pt` : '任意'}
           </button>
         </div>
 
-        {isHost && isCustomActive && (
-          <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+        {isHost && isCustomWinScoreActive && (
+          <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
             <div className="flex items-center justify-between gap-2">
               <label
-                htmlFor="room-custom-count"
+                htmlFor="room-custom-win-score"
                 className="text-xs font-bold text-slate-600"
               >
-                問題数（{MIN_CUSTOM_QUESTIONS}〜{MAX_CUSTOM_QUESTIONS}）
+                先取点（{MIN_WIN_SCORE}〜{MAX_WIN_SCORE}pt）
               </label>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  aria-label="問題数を1減らす"
-                  onClick={() => adjustCustomCount(-1)}
+                  aria-label="先取点を10減らす"
+                  onClick={() => adjustCustomWinScore(-10)}
+                  className="quiz-tap flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-xs font-black text-slate-700 active:bg-slate-100"
+                >
+                  −10
+                </button>
+                <input
+                  id="room-custom-win-score"
+                  type="number"
+                  inputMode="numeric"
+                  min={MIN_WIN_SCORE}
+                  max={MAX_WIN_SCORE}
+                  step={10}
+                  value={customWinScoreInput}
+                  onChange={(e) => handleCustomWinScoreChange(e.target.value)}
+                  className="w-16 rounded-lg border border-slate-300 bg-white py-1.5 text-center text-sm font-black text-slate-800 tabular-nums focus:border-emerald-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  aria-label="先取点を10増やす"
+                  onClick={() => adjustCustomWinScore(10)}
+                  className="quiz-tap flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-xs font-black text-slate-700 active:bg-slate-100"
+                >
+                  +10
+                </button>
+              </div>
+            </div>
+            {parsedCustomWinScore === null && (
+              <p className="mt-1.5 text-[11px] font-bold text-rose-600">
+                {MIN_WIN_SCORE}〜{MAX_WIN_SCORE} の半角数字を入力してください。
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* 失格ミス数 */}
+        <div className="mt-3.5 flex items-center justify-between border-t border-slate-100 pt-3">
+          <p className="text-[11px] font-bold text-slate-500">失格ミス数</p>
+          <span className="text-[10px] font-bold text-slate-400">誤答・時間切れで加算</span>
+        </div>
+        <div className="mt-1.5 grid grid-cols-4 gap-2">
+          {MAX_MISTAKES_PRESETS.map((limitVal) => {
+            const active = !isCustomMaxMistakesActive && currentMaxMistakes === limitVal;
+            return (
+              <button
+                key={limitVal}
+                type="button"
+                disabled={!isHost}
+                onClick={() => handleSelectPresetMaxMistakes(limitVal)}
+                className={`quiz-tap rounded-xl border-2 py-2 text-xs font-black tabular-nums transition disabled:opacity-80 ${
+                  active
+                    ? 'border-rose-500 bg-rose-50 text-rose-700'
+                    : 'border-slate-200 bg-slate-50 text-slate-600'
+                }`}
+              >
+                {limitVal === 0 ? 'なし' : `${limitVal}ミス`}
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            disabled={!isHost}
+            onClick={handleSelectCustomMaxMistakesMode}
+            className={`quiz-tap rounded-xl border-2 py-2 text-xs font-black transition disabled:opacity-80 ${
+              isCustomMaxMistakesActive
+                ? 'border-rose-500 bg-rose-50 text-rose-700'
+                : 'border-slate-200 bg-slate-50 text-slate-600'
+            }`}
+          >
+            {!isHost && isCustomMaxMistakesActive ? `${currentMaxMistakes}ミス` : '任意'}
+          </button>
+        </div>
+
+        {isHost && isCustomMaxMistakesActive && (
+          <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="room-custom-max-mistakes"
+                className="text-xs font-bold text-slate-600"
+              >
+                失格ミス数（1〜{MAX_MAX_MISTAKES}回）
+              </label>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="失格ミス数を1減らす"
+                  onClick={() => adjustCustomMaxMistakes(-1)}
                   className="quiz-tap flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-base font-black text-slate-700 active:bg-slate-100"
                 >
                   −
                 </button>
                 <input
-                  id="room-custom-count"
+                  id="room-custom-max-mistakes"
                   type="number"
                   inputMode="numeric"
-                  min={MIN_CUSTOM_QUESTIONS}
-                  max={MAX_CUSTOM_QUESTIONS}
-                  value={customCountInput}
-                  onChange={(e) => handleCustomCountChange(e.target.value)}
-                  className="w-16 rounded-lg border border-slate-300 bg-white py-1.5 text-center text-sm font-black text-slate-800 tabular-nums focus:border-emerald-500 focus:outline-none"
+                  min={1}
+                  max={MAX_MAX_MISTAKES}
+                  value={customMaxMistakesInput}
+                  onChange={(e) => handleCustomMaxMistakesChange(e.target.value)}
+                  className="w-16 rounded-lg border border-slate-300 bg-white py-1.5 text-center text-sm font-black text-slate-800 tabular-nums focus:border-rose-500 focus:outline-none"
                 />
                 <button
                   type="button"
-                  aria-label="問題数を1増やす"
-                  onClick={() => adjustCustomCount(1)}
+                  aria-label="失格ミス数を1増やす"
+                  onClick={() => adjustCustomMaxMistakes(1)}
                   className="quiz-tap flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white text-base font-black text-slate-700 active:bg-slate-100"
                 >
                   ＋
                 </button>
               </div>
             </div>
-
-            {filteredQuestionCount > 0 && (
-              <div className="mt-2 flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const allCount = Math.min(MAX_CUSTOM_QUESTIONS, filteredQuestionCount);
-                    setCustomCountInput(String(allCount));
-                    handleChangeQuestionCount(allCount);
-                  }}
-                  className="quiz-tap rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200 active:bg-emerald-50"
-                >
-                  選択ジャンル全問（{Math.min(MAX_CUSTOM_QUESTIONS, filteredQuestionCount)}問）をセット
-                </button>
-              </div>
-            )}
-
-            {parsedCustomCount === null && (
+            {parsedCustomMaxMistakes === null && (
               <p className="mt-1.5 text-[11px] font-bold text-rose-600">
-                {MIN_CUSTOM_QUESTIONS}〜{MAX_CUSTOM_QUESTIONS} の半角数字を入力してください。
+                1〜{MAX_MAX_MISTAKES} の半角数字を入力してください。
               </p>
             )}
           </div>
         )}
 
-        {filteredQuestionCount > 0 && filteredQuestionCount < room.settings.totalQuestions && (
-          <p className="mt-2 text-[11px] text-amber-700">
-            ※ 選択ジャンルの収録数は {filteredQuestionCount} 問のため、最大 {filteredQuestionCount} 問になります。
+        {filteredQuestionCount > 0 && filteredQuestionCount * CORRECT_SCORE < currentWinScore && (
+          <p className="mt-2.5 text-[11px] text-amber-700">
+            ※ 選択ジャンルの収録数は {filteredQuestionCount} 問のため、全問消化時点のスコアで決着します。
           </p>
         )}
       </section>
@@ -656,7 +826,7 @@ export const RoomLobbyPage: React.FC = () => {
                 questionsLoading ||
                 filteredQuestionCount === 0 ||
                 onlineCount < MIN_MULTI_PLAYERS ||
-                isCustomInvalid
+                isRuleInvalid
               }
               onClick={() => void handleStartGame()}
               className="quiz-tap w-full rounded-2xl bg-amber-400 py-4 text-lg font-black text-amber-950 shadow-buzzer transition active:translate-y-0.5 disabled:opacity-50"
