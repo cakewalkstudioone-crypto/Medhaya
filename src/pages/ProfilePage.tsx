@@ -1,11 +1,16 @@
-import React, { useState } from 'react';
-import { PRESET_ICONS, PresetAvatar } from '../components/icons/PresetIcons';
+import React, { useRef, useState } from 'react';
+import {
+  isCustomAvatarUrl,
+  PRESET_ICONS,
+  PresetAvatar,
+} from '../components/icons/PresetIcons';
 import { AppFrame, MuteToggleButton } from '../components/layout/AppFrame';
 import { useAuth } from '../hooks/useAuth';
 import { getRankByRating } from '../lib/gameConfig';
 import { formatJstDateTime } from '../lib/jstDate';
 import {
   calculateWinRatePercent,
+  createAvatarDataUrl,
   NICKNAME_MAX_LENGTH,
   NICKNAME_MIN_LENGTH,
   updateUserIcon,
@@ -15,11 +20,13 @@ import {
 
 export const ProfilePage: React.FC = () => {
   const { user, profile, logout } = useAuth();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [editingNickname, setEditingNickname] = useState<boolean>(false);
   const [nicknameDraft, setNicknameDraft] = useState<string>('');
   const [editingIcon, setEditingIcon] = useState<boolean>(false);
   const [iconDraft, setIconDraft] = useState<string>('');
+  const [processingImage, setProcessingImage] = useState<boolean>(false);
   const [actionMessage, setActionMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null,
   );
@@ -65,6 +72,25 @@ export const ProfilePage: React.FC = () => {
       setActionMessage({ type: 'err', text: msg });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSelectImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setActionMessage(null);
+    setProcessingImage(true);
+    try {
+      const dataUrl = await createAvatarDataUrl(file);
+      setIconDraft(dataUrl);
+    } catch (error) {
+      const msg =
+        error instanceof Error ? error.message : '画像の読み込みに失敗しました。';
+      setActionMessage({ type: 'err', text: msg });
+    } finally {
+      setProcessingImage(false);
     }
   };
 
@@ -166,7 +192,39 @@ export const ProfilePage: React.FC = () => {
 
         {editingIcon && (
           <div className="mt-3.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
-            <p className="text-xs font-bold text-slate-700">アイコンを選択</p>
+            {/* 選択中プレビュー＆画像アップロード */}
+            <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-2.5">
+              <PresetAvatar
+                iconId={iconDraft}
+                size={48}
+                className="ring-2 ring-brand-200"
+              />
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-bold text-slate-700">
+                  {isCustomAvatarUrl(iconDraft) ? 'カスタム画像を選択中' : 'プリセットを選択中'}
+                </p>
+                <p className="mt-0.5 text-[10px] text-slate-400">
+                  自動で正方形トリミング・軽量化されます
+                </p>
+              </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/*"
+                className="hidden"
+                onChange={handleSelectImageFile}
+              />
+              <button
+                type="button"
+                disabled={processingImage || saving}
+                onClick={() => fileInputRef.current?.click()}
+                className="quiz-tap shrink-0 rounded-lg border border-brand-200 bg-brand-50 px-3 py-2 text-xs font-black text-brand-700 transition active:bg-brand-100 disabled:opacity-60"
+              >
+                {processingImage ? '処理中...' : '画像を選択'}
+              </button>
+            </div>
+
+            <p className="mt-3 text-xs font-bold text-slate-700">またはプリセットから選択</p>
             <div className="mt-2 grid grid-cols-5 gap-2">
               {PRESET_ICONS.map((icon) => {
                 const isSelected = icon.id === iconDraft;
@@ -195,8 +253,8 @@ export const ProfilePage: React.FC = () => {
                 キャンセル
               </button>
               <button
-                type="button"
-                disabled={saving}
+                type="submit"
+                disabled={saving || processingImage}
                 onClick={() => void handleSaveIcon()}
                 className="quiz-tap rounded-lg bg-brand-600 px-3.5 py-1.5 text-xs font-bold text-white disabled:opacity-60"
               >
