@@ -6,6 +6,10 @@ import {
   searchUsers,
 } from '../../lib/followService';
 import { getRankByRating } from '../../lib/gameConfig';
+import {
+  subscribePresencesByUids,
+  type PresenceRecord,
+} from '../../lib/presenceService';
 import type { PublicUserProfile } from '../../types/quiz';
 import { PresetAvatar } from '../icons/PresetIcons';
 
@@ -37,6 +41,7 @@ export const FollowListModal: React.FC<FollowListModalProps> = ({
   const [searchInput, setSearchInput] = useState<string>('');
   const [searchExecuted, setSearchExecuted] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [presenceMap, setPresenceMap] = useState<Record<string, PresenceRecord>>({});
 
   useEffect(() => {
     if (open) {
@@ -80,6 +85,17 @@ export const FollowListModal: React.FC<FollowListModalProps> = ({
       cancelled = true;
     };
   }, [followerUids, followingUids, mode, myUid, open]);
+
+  useEffect(() => {
+    if (!open || users.length === 0) {
+      setPresenceMap({});
+      return;
+    }
+    return subscribePresencesByUids(
+      users.map((u) => u.uid),
+      setPresenceMap,
+    );
+  }, [open, users]);
 
   const handleSearchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -236,6 +252,7 @@ export const FollowListModal: React.FC<FollowListModalProps> = ({
             <ul className="space-y-2">
               {users.map((u) => {
                 const rank = getRankByRating(u.rating);
+                const presence = presenceMap[u.uid];
                 return (
                   <li key={u.uid}>
                     <button
@@ -245,7 +262,7 @@ export const FollowListModal: React.FC<FollowListModalProps> = ({
                     >
                       <PresetAvatar iconId={u.iconId} size={40} />
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <p className="truncate text-sm font-black text-slate-800">
                             {u.nickname}
                           </p>
@@ -257,6 +274,17 @@ export const FollowListModal: React.FC<FollowListModalProps> = ({
                           <span className="shrink-0 text-[11px] font-bold text-slate-500 tabular-nums">
                             {u.rating}
                           </span>
+                          {presence?.state === 'online' ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-black text-emerald-700">
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                              オンライン
+                            </span>
+                          ) : presence?.state === 'in_game' ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-black text-amber-700">
+                              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                              対戦中
+                            </span>
+                          ) : null}
                         </div>
                         {u.bio ? (
                           <p className="mt-0.5 truncate text-[11px] text-slate-500">{u.bio}</p>
