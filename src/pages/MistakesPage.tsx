@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { AppFrame, MuteToggleButton } from '../components/layout/AppFrame';
 import { RevengeModal } from '../components/mistakes/RevengeModal';
 import { useAuth } from '../hooks/useAuth';
 import { useQuestions } from '../hooks/useQuestions';
+import { copyAnkiCsvToClipboard, downloadAnkiCsv } from '../lib/ankiExport';
 import { formatJstDateTime } from '../lib/jstDate';
 import {
   deleteMistake,
@@ -11,6 +13,7 @@ import {
   subscribeMistakes,
 } from '../lib/mistakes';
 import { splitQuestionWithTrigger } from '../lib/panelGenerator';
+import { soundManager } from '../lib/soundManager';
 import type { MistakeRecord, Question } from '../types/quiz';
 
 interface JoinedMistakeItem {
@@ -26,6 +29,7 @@ function truncateText(text: string, maxChars: number): string {
 
 export const MistakesPage: React.FC = () => {
   const { user } = useAuth();
+  const navigate = useNavigate();
   // 間違い履歴アクセス時にバックグラウンドで最新CSVを再取得
   const { questions, loading: questionsLoading } = useQuestions(true);
 
@@ -38,6 +42,8 @@ export const MistakesPage: React.FC = () => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [revengeQuestion, setRevengeQuestion] = useState<Question | null>(null);
   const [busyQuestionId, setBusyQuestionId] = useState<string | null>(null);
+  const [ankiNotice, setAnkiNotice] = useState<string | null>(null);
+  const ankiNoticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!user) return;
@@ -56,6 +62,25 @@ export const MistakesPage: React.FC = () => {
     );
     return unsubscribe;
   }, [user]);
+
+  useEffect(() => {
+    return () => {
+      if (ankiNoticeTimerRef.current !== null) {
+        window.clearTimeout(ankiNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showAnkiFeedback = useCallback((message: string) => {
+    if (ankiNoticeTimerRef.current !== null) {
+      window.clearTimeout(ankiNoticeTimerRef.current);
+    }
+    setAnkiNotice(message);
+    ankiNoticeTimerRef.current = window.setTimeout(() => {
+      setAnkiNotice(null);
+      ankiNoticeTimerRef.current = null;
+    }, 2800);
+  }, []);
 
   const questionsMap = useMemo(() => {
     const map = new Map<string, Question>();
@@ -103,6 +128,34 @@ export const MistakesPage: React.FC = () => {
     () => validItems.filter((item) => !item.record.isMastered).length,
     [validItems],
   );
+
+  const handleStartRevengeStreak = useCallback(() => {
+    soundManager.unlock();
+    const params = new URLSearchParams();
+    params.set('autostart', '1');
+    if (selectedCategory !== 'ALL') {
+      params.set('category', selectedCategory);
+    }
+    navigate(`/revenge?${params.toString()}`);
+  }, [navigate, selectedCategory]);
+
+  const handleDownloadAnki = useCallback(() => {
+    if (filteredItems.length === 0) return;
+    const targetQuestions = filteredItems.map((item) => item.question);
+    downloadAnkiCsv(targetQuestions);
+    showAnkiFeedback(`${targetQuestions.length}問をAnki用CSVでダウンロードしました`);
+  }, [filteredItems, showAnkiFeedback]);
+
+  const handleCopyAnki = useCallback(async () => {
+    if (filteredItems.length === 0) return;
+    const targetQuestions = filteredItems.map((item) => item.question);
+    const ok = await copyAnkiCsvToClipboard(targetQuestions);
+    showAnkiFeedback(
+      ok
+        ? `${targetQuestions.length}問のAnki用CSVをコピーしました`
+        : 'コピーに失敗しました。ダウンロードをご利用ください',
+    );
+  }, [filteredItems, showAnkiFeedback]);
 
   const handleToggleMastered = useCallback(
     async (questionId: string, nextValue: boolean) => {
@@ -158,9 +211,80 @@ export const MistakesPage: React.FC = () => {
   );
 
   const isLoading = mistakesLoading || (questionsLoading && questions.length === 0);
+  const revengeCountLabel = Math.min(
+    5,
+    selectedCategory === 'ALL'
+      ? unmasteredCount > 0
+        ? unmasteredCount
+        : validItems.length
+      : validItems.filter(
+          (item) => item.question.category === selectedCategory && !item.record.isMastered,
+        ).length ||
+        validItems.filter((item) => item.question.category === selectedCategory).length,
+  );
 
   return (
     <AppFrame header={header} showBottomNav bodyClassName="gap-3 p-3.5 pb-5">
+      {/* 弱点リベンジ（連戦）＆ Anki用CSV書き出しバー */}
+      {validItems.length > 0 && (
+        <section className="flex flex-col gap-2.5 rounded-2xl bg-white p-3 shadow-card">
+          <button
+            type="button"
+            disabled={revengeCountLabel === 0}
+            onPointerDown={() => soundManager.unlock()}
+            onClick={handleStartRevengeStreak}
+            className="quiz-tap flex items-center justify-between rounded-xl bg-gradient-to-r from-violet-600 via-purple-600 to-fuchsia-600 px-4 py-3 text-left text-white shadow-sm transition active:scale-[0.99] disabled:opacity-50"
+          >
+            <div className="min-w-0 pr-2">
+              <p className="text-sm font-black leading-tight">
+                弱点リベンジ（ランダム{revengeCountLabel}問 早押し）
+              </p>
+              <p className="mt-0.5 text-[11px] font-medium text-white/90">
+                {selectedCategory === 'ALL' ? '全科目' : selectedCategory}
+                の履歴から一気に早押し・正解で自動克服
+              </p>
+            </div>
+            <span className="shrink-0 rounded-lg bg-white/20 px-2.5 py-1 text-xs font-black">
+              開始 →
+            </span>
+          </button>
+
+          <div className="rounded-xl border border-slate-200/90 bg-slate-50/80 p-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-black text-slate-700">
+                Anki用CSV書き出し（表示中 {filteredItems.length} 問）
+              </p>
+              <span className="text-[10px] font-medium text-slate-400">
+                表:問題 / 裏:答・確定・解説
+              </span>
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={filteredItems.length === 0}
+                onClick={handleDownloadAnki}
+                className="quiz-tap rounded-lg bg-slate-800 px-3 py-2 text-xs font-black text-white transition active:bg-slate-900 disabled:opacity-40"
+              >
+                CSVダウンロード
+              </button>
+              <button
+                type="button"
+                disabled={filteredItems.length === 0}
+                onClick={() => void handleCopyAnki()}
+                className="quiz-tap rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-black text-slate-700 transition active:bg-slate-100 disabled:opacity-40"
+              >
+                CSVをコピー
+              </button>
+            </div>
+            {ankiNotice && (
+              <p className="mt-1.5 text-center text-[11px] font-bold text-emerald-700">
+                ✓ {ankiNotice}
+              </p>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* 絞り込みバー */}
       <section className="rounded-2xl bg-white p-3 shadow-card">
         <div className="flex items-center justify-between gap-2">
@@ -272,7 +396,9 @@ export const MistakesPage: React.FC = () => {
                       <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-700">
                         {question.examType}
                       </span>
-                      <span className={`rounded px-1.5 py-0.5 text-[10px] font-black ${reasonBadgeClass}`}>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-black ${reasonBadgeClass}`}
+                      >
                         {MISTAKE_REASON_LABELS[record.lastReason]}
                       </span>
                       {record.isMastered && (
