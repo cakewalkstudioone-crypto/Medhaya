@@ -195,7 +195,9 @@ export function normalizeSingleChar(ch: string, charType: CharType): string {
   return charType === 'alphanumeric' ? ch.toUpperCase() : ch;
 }
 
-export function getRequiredAnswerLength(question: Pick<Question, 'answerReading' | 'confirmPrefixLength'>): number {
+export function getRequiredAnswerLength(
+  question: Pick<Question, 'answerReading' | 'confirmPrefixLength'>,
+): number {
   const fullLength = Array.from(question.answerReading).length;
   if (
     question.confirmPrefixLength !== null &&
@@ -221,7 +223,10 @@ export function generatePanelsForIndex(
   panelCount: number = PANEL_COUNT,
   rng: () => number = Math.random,
 ): string[] {
-  const effectiveCount = Math.min(MAX_PANEL_COUNT, Math.max(MIN_PANEL_COUNT, Math.floor(panelCount)));
+  const effectiveCount = Math.min(
+    MAX_PANEL_COUNT,
+    Math.max(MIN_PANEL_COUNT, Math.floor(panelCount)),
+  );
   const normalizedAnswer = normalizeReading(question.answerReading, question.charType);
   const answerChars = Array.from(normalizedAnswer);
 
@@ -391,5 +396,70 @@ export function splitQuestionWithTrigger(
     trigger: triggerWord,
     after: questionText.slice(index + triggerWord.length),
     found: true,
+  };
+}
+
+export interface GodBuzzEvaluation {
+  isGodBuzz: boolean;
+  triggerFound: boolean;
+  /** triggerWord 開始位置（1始まりの文字数） */
+  triggerStartChar: number | null;
+  /** triggerWord 終了位置（1始まりの文字数） */
+  triggerEndChar: number | null;
+  /** triggerWord の開始より前に押したか（完全先読み） */
+  isBeforeTrigger: boolean;
+  /** 演出ラベル（非該当なら null） */
+  label: string | null;
+}
+
+/**
+ * 正解時の押下位置が「神押し」かどうかを判定する。
+ * - triggerWord がある場合：triggerWord が表示されきる前（charIndex <= triggerEndChar）の押下
+ * - triggerWord が見つからない場合：問題文全体の前半35%以内での押下
+ */
+export function evaluateGodBuzz(
+  question: Pick<Question, 'question' | 'triggerWord'>,
+  buzzCharIndex: number,
+): GodBuzzEvaluation {
+  const totalChars = Array.from(question.question).length;
+  if (buzzCharIndex <= 0 || totalChars === 0) {
+    return {
+      isGodBuzz: false,
+      triggerFound: false,
+      triggerStartChar: null,
+      triggerEndChar: null,
+      isBeforeTrigger: false,
+      label: null,
+    };
+  }
+
+  const seg = splitQuestionWithTrigger(question.question, question.triggerWord);
+  if (seg.found) {
+    const beforeLen = Array.from(seg.before).length;
+    const triggerLen = Array.from(seg.trigger).length;
+    const triggerStartChar = beforeLen + 1;
+    const triggerEndChar = beforeLen + triggerLen;
+    const isBeforeTrigger = buzzCharIndex < triggerStartChar;
+    const isGodBuzz = buzzCharIndex <= triggerEndChar;
+
+    return {
+      isGodBuzz,
+      triggerFound: true,
+      triggerStartChar,
+      triggerEndChar,
+      isBeforeTrigger,
+      label: isBeforeTrigger ? '確定前・神押し' : isGodBuzz ? '神押し' : null,
+    };
+  }
+
+  const fallbackThreshold = Math.max(1, Math.floor(totalChars * 0.35));
+  const isGodBuzz = buzzCharIndex <= fallbackThreshold;
+  return {
+    isGodBuzz,
+    triggerFound: false,
+    triggerStartChar: null,
+    triggerEndChar: null,
+    isBeforeTrigger: false,
+    label: isGodBuzz ? '超速・神押し' : null,
   };
 }
