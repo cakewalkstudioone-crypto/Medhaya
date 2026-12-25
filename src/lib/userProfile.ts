@@ -6,7 +6,12 @@ import {
   updateDoc,
   type DocumentData,
 } from 'firebase/firestore';
-import { DEFAULT_ICON_ID, PRESET_ICONS } from '../components/icons/PresetIcons';
+import {
+  DEFAULT_ICON_ID,
+  isCustomAvatarUrl,
+  MAX_CUSTOM_ICON_DATA_URL_LENGTH,
+  PRESET_ICONS,
+} from '../components/icons/PresetIcons';
 import type { UserProfile } from '../types/quiz';
 import { requireDb } from './firebase';
 import { ELO_INITIAL_RATING, ELO_K_FACTOR } from './gameConfig';
@@ -14,6 +19,8 @@ import { calculateNextLoginStreak, getJstDateString } from './jstDate';
 
 export const NICKNAME_MIN_LENGTH = 2;
 export const NICKNAME_MAX_LENGTH = 12;
+
+const MAX_UPLOAD_FILE_BYTES = 10 * 1024 * 1024; // 10MB
 
 // 禁止制御文字（ASCII制御文字・DEL・C1制御文字・ゼロ幅文字・BOM）
 const FORBIDDEN_CONTROL_CHARS_REGEX = /[\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]/g;
@@ -54,8 +61,74 @@ export function validateNickname(raw: string): NicknameValidationResult {
 }
 
 export function normalizeIconId(iconId: string): string {
+  if (isCustomAvatarUrl(iconId)) {
+    return iconId;
+  }
   const exists = PRESET_ICONS.some((icon) => icon.id === iconId);
   return exists ? iconId : DEFAULT_ICON_ID;
+}
+
+/**
+ * アップロードされた画像ファイルを正方形に中央トリミングし、
+ * Firestore/RTDBにそのまま軽量保存できる Data URL（最大128px・JPEG）へ変換する。
+ */
+export async function createAvatarDataUrl(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('画像ファイル（JPG / PNG / WebP など）を選択してください。');
+  }
+  if (file.size > MAX_UPLOAD_FILE_BYTES) {
+    throw new Error('画像サイズが大きすぎます（10MB以下の画像を選択してください）。');
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('画像を読み込めませんでした。別の画像をお試しください。'));
+      el.src = objectUrl;
+    });
+
+    const srcWidth = img.naturalWidth || img.width;
+    const srcHeight = img.naturalHeight || img.height;
+    if (srcWidth <= 0 || srcHeight <= 0) {
+      throw new Error('画像サイズが不正です。');
+    }
+
+    const cropSize = Math.min(srcWidth, srcHeight);
+    const sx = Math.floor((srcWidth - cropSize) / 2);
+    const sy = Math.floor((srcHeight - cropSize) / 2);
+
+    const presets: readonly { size: number; quality: number }[] = [
+      { size: 128, quality: 0.8 },
+      { size: 128, quality: 0.62 },
+      { size: 96, quality: 0.6 },
+      { size: 80, quality: 0.55 },
+    ];
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('画像処理の初期化に失敗しました。');
+    }
+
+    for (const preset of presets) {
+      canvas.width = preset.size;
+      canvas.height = preset.size;
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, preset.size, preset.size);
+      ctx.drawImage(img, sx, sy, cropSize, cropSize, 0, 0, preset.size, preset.size);
+
+      const dataUrl = canvas.toDataURL('image/jpeg', preset.quality);
+      if (isCustomAvatarUrl(dataUrl) && dataUrl.length <= MAX_CUSTOM_ICON_DATA_URL_LENGTH) {
+        return dataUrl;
+      }
+    }
+
+    throw new Error('画像の圧縮に失敗しました。別の画像でお試しください。');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export function parseUserProfileDoc(data: DocumentData | undefined): UserProfile | null {
