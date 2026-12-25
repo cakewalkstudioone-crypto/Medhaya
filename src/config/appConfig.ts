@@ -9,6 +9,13 @@ const parsedAdminUids: readonly string[] = rawAdminUids
   .filter((uid) => uid.length > 0);
 
 /**
+ * 読み込む問題CSVファイル一覧（public/ 配下 または raw.githubusercontent.com URL）
+ * 分割運用する場合は配列にパスを追加してください。
+ * 例: ['./questions.csv', './questions_cbt.csv', './questions_kokushi.csv']
+ */
+const QUESTION_CSV_URLS: readonly string[] = ['./questions.csv'];
+
+/**
  * アプリ全体の公開設定（GitHub Pages静的配信向け）
  * アプリ名・CSV配信先・管理者UIDはここで一括変更できます。
  */
@@ -17,12 +24,10 @@ export const APP_CONFIG = {
   APP_NAME: 'MedHaya',
   /** サブタイトル */
   APP_SUBTITLE: '医学部 早押しクイズ',
-  /**
-   * 問題CSVの取得URL
-   * デフォルトは同一オリジンの public/questions.csv（./questions.csv）。
-   * GitHub Actions待ちを省きたい場合は raw.githubusercontent.com のURLへ変更可能。
-   */
-  QUESTIONS_CSV_URL: './questions.csv',
+  /** 互換用：先頭CSVのURL */
+  QUESTIONS_CSV_URL: QUESTION_CSV_URLS[0] ?? './questions.csv',
+  /** 複数CSV対応：並列取得して結合する問題CSVのURL一覧 */
+  QUESTIONS_CSV_URLS: QUESTION_CSV_URLS,
   /** localStorageの問題キャッシュキー */
   QUESTIONS_CACHE_KEY: 'medhaya_questions_cache_v1',
   /** localStorageのSEミュート状態キー */
