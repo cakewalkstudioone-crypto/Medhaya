@@ -3,8 +3,11 @@ import { calculateEloDelta, getExpectedWinScore } from '../elo';
 import { getMatchmakingRatingRange } from '../matchmakingService';
 import {
   determineRoomWinners,
+  formatRuleLabel,
   generateRoomId,
   getCoordinatorUid,
+  getRoomMaxMistakes,
+  getRoomWinScore,
   isValidRoomId,
   normalizeBuzzHistory,
   normalizeRoomIdInput,
@@ -83,7 +86,93 @@ describe('roomService', () => {
     });
   });
 
-  it('1v1でスコア同点時は平均押下文字数が少ない方を勝者にする（不戦勝優先）', () => {
+  it('先取点・失格ミス数のデフォルト値（60pt・5ミス）とカスタム値を正しく解釈する', () => {
+    const defaultRoom = parseRoomSnapshot('AB12CD', {
+      mode: 'multi',
+      hostUid: 'u1',
+      status: 'waiting',
+      settings: { categories: [], totalQuestions: 60, maxPlayers: 50 },
+      players: {
+        u1: { nickname: 'A', iconId: 'stethoscope', rating: 1200, score: 0, online: true },
+      },
+    });
+    expect(defaultRoom).not.toBeNull();
+    if (!defaultRoom) return;
+    expect(getRoomWinScore(defaultRoom.settings)).toBe(60);
+    expect(getRoomMaxMistakes(defaultRoom.settings)).toBe(5);
+    expect(formatRuleLabel(60, 5)).toBe('60pt先取・5ミス失格');
+    expect(defaultRoom.players.u1.mistakes).toBe(0);
+    expect(defaultRoom.players.u1.disqualified).toBe(false);
+
+    const customRoom = parseRoomSnapshot('EF34GH', {
+      mode: 'multi',
+      hostUid: 'u1',
+      status: 'waiting',
+      settings: {
+        categories: [],
+        totalQuestions: 60,
+        maxPlayers: 50,
+        winScore: 100,
+        maxMistakes: 0,
+      },
+      players: {},
+    });
+    expect(customRoom).not.toBeNull();
+    if (!customRoom) return;
+    expect(getRoomWinScore(customRoom.settings)).toBe(100);
+    expect(getRoomMaxMistakes(customRoom.settings)).toBe(0);
+    expect(formatRuleLabel(100, 0)).toBe('100pt先取・失格なし');
+  });
+
+  it('複数人対戦では失格者を勝者候補から除外して生存者内の最高得点者を勝者にする', () => {
+    const parsed = parseRoomSnapshot('AB12CD', {
+      mode: 'multi',
+      hostUid: 'u_a',
+      status: 'finished',
+      settings: { categories: [], totalQuestions: 60, maxPlayers: 6, winScore: 60, maxMistakes: 5 },
+      questionIds: ['GI001'],
+      currentIndex: 0,
+      players: {
+        u_a: {
+          nickname: 'A',
+          iconId: 'stethoscope',
+          rating: 1200,
+          score: 50,
+          mistakes: 5,
+          disqualified: true,
+          online: true,
+        },
+        u_b: {
+          nickname: 'B',
+          iconId: 'pulse',
+          rating: 1200,
+          score: 20,
+          mistakes: 2,
+          disqualified: false,
+          online: true,
+        },
+        u_c: {
+          nickname: 'C',
+          iconId: 'dna',
+          rating: 1200,
+          score: 10,
+          mistakes: 1,
+          disqualified: false,
+          online: true,
+        },
+      },
+    });
+    expect(parsed).not.toBeNull();
+    if (!parsed) return;
+    expect(determineRoomWinners(parsed)).toEqual({
+      winnerUids: ['u_b'],
+      isTie: false,
+      topScore: 20,
+      aliveCount: 2,
+    });
+  });
+
+  it('1v1でスコア同点時は平均押下文字数が少ない方を勝者にする（不戦勝・失格優先）', () => {
     const tieRoom = parseRoomSnapshot('AB12CD', {
       mode: '1v1',
       hostUid: 'u1',
@@ -109,5 +198,15 @@ describe('roomService', () => {
     const forfeitRoom = { ...tieRoom, finishReason: 'forfeit' as const, forfeitWinnerUid: 'u2' };
     expect(resolve1v1OutcomeForUser(forfeitRoom, 'u1')).toBe('loss');
     expect(resolve1v1OutcomeForUser(forfeitRoom, 'u2')).toBe('win');
+
+    const dqRoom = {
+      ...tieRoom,
+      players: {
+        u1: { ...tieRoom.players.u1, score: 50, mistakes: 5, disqualified: true },
+        u2: { ...tieRoom.players.u2, score: 10, mistakes: 0, disqualified: false },
+      },
+    };
+    expect(resolve1v1OutcomeForUser(dqRoom, 'u1')).toBe('loss');
+    expect(resolve1v1OutcomeForUser(dqRoom, 'u2')).toBe('win');
   });
 });
