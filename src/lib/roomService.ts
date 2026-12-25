@@ -971,67 +971,58 @@ export async function finalizeMultiBuzzRound(
  * 全文表示後に誰も押さなかった場合のスルー終了処理。
  * currentIndex と status === 'playing' を同時に検証し、別ラウンドへの誤適用を防ぐ。
  */
+/**
+ * 全文表示後に誰も押さなかった場合のスルー終了処理
+ */
 export async function finishRoundAsThrough(
   room: RoomData,
   questionId: string,
 ): Promise<void> {
   const rtdb = requireRtdb();
-  const roomRef = ref(rtdb, `rooms/${room.roomId}`);
 
-  await runTransaction(
-    roomRef,
+  // 別ラウンドへ進んだ直後の遅延発火や早押し発生後を除外
+  const [idxSnap, buzzSnap] = await Promise.all([
+    get(ref(rtdb, `rooms/${room.roomId}/currentIndex`)),
+    get(ref(rtdb, `rooms/${room.roomId}/currentBuzz`)),
+  ]);
+  if (idxSnap.val() !== room.currentIndex || buzzSnap.exists()) {
+    return;
+  }
+
+  const statusRef = ref(rtdb, `rooms/${room.roomId}/status`);
+  const claimed = await runTransaction(
+    statusRef,
     (current: unknown) => {
-      if (!current || typeof current !== 'object') return undefined;
-      const obj = current as Record<string, unknown>;
-      const currentIdx = typeof obj.currentIndex === 'number' ? obj.currentIndex : 0;
+      if (current !== 'playing') return undefined;
+      return 'question_end';
+    },
+    { applyLocally: false },
+  );
+  if (!claimed.committed) return;
 
-      // 対象ラウンドが playing かつ誰も押していないときだけスルー確定
-      if (obj.status !== 'playing' || currentIdx !== room.currentIndex) {
-        return undefined;
-      }
-      if (obj.currentBuzz !== null && obj.currentBuzz !== undefined) {
-        return undefined;
-      }
-
-      const nextRoundLogs: Record<string, unknown> = {};
-      if (obj.roundLogs && typeof obj.roundLogs === 'object') {
-        for (const [k, v] of Object.entries(obj.roundLogs as Record<string, unknown>)) {
-          if (v !== undefined) {
-            nextRoundLogs[k] = v;
-          }
-        }
-      }
-
-      const existingLog = nextRoundLogs[String(currentIdx)];
-      const baseLog =
-        existingLog && typeof existingLog === 'object'
-          ? (existingLog as Record<string, unknown>)
-          : {};
-
-      // すでに正解者が記録されていれば上書きしない
-      if (typeof baseLog.winnerUid === 'string' && baseLog.winnerUid.length > 0) {
-        return undefined;
-      }
-
-      nextRoundLogs[String(currentIdx)] = {
-        questionId,
-        buzzHistory: normalizeBuzzHistory(baseLog.buzzHistory),
-        winnerUid: null,
-      };
-
+  const logRef = ref(rtdb, `rooms/${room.roomId}/roundLogs/${room.currentIndex}`);
+  await runTransaction(
+    logRef,
+    (current: unknown) => {
+      const baseObj =
+        current && typeof current === 'object' ? (current as Record<string, unknown>) : {};
+      const history = normalizeBuzzHistory(baseObj.buzzHistory);
       return {
-        ...obj,
-        status: 'question_end',
-        currentBuzz: null,
-        multiBuzzes: null,
-        multiBuzzEndAt: null,
-        questionEndAt: serverTimestamp(),
-        roundOutcomeText: 'スルー（解答なし）',
-        roundLogs: nextRoundLogs,
+        questionId,
+        buzzHistory: history,
+        winnerUid: null,
       };
     },
     { applyLocally: false },
   );
+
+  await update(ref(rtdb, `rooms/${room.roomId}`), {
+    currentBuzz: null,
+    multiBuzzes: null,
+    multiBuzzEndAt: null,
+    questionEndAt: serverTimestamp(),
+    roundOutcomeText: 'スルー（解答なし）',
+  });
 }
 
 export function determineRoomWinners(room: RoomData): {
@@ -1082,115 +1073,94 @@ export function resolve1v1OutcomeForUser(
 }
 
 /**
-- question_end から次の問題、サドンデス、または試合終了へ遷移させる
- */
-/**
- * question_end から次の問題、サドンデス、または試合終了へ1回のトランザクションで遷移させる。
+ * question_end から次の問題、サドンデス、または試合終了へ遷移させる。
+ * status を先に playing へ変えると次問スキップの原因になるため、
+ * questionEndAt をロックしてから1回の update で一括切替する。
  */
 export async function advanceToNextRoundOrFinish(room: RoomData): Promise<void> {
   const rtdb = requireRtdb();
-  const roomRef = ref(rtdb, `rooms/${room.roomId}`);
-
-  await runTransaction(
-    roomRef,
+  const endAtRef = ref(rtdb, `rooms/${room.roomId}/questionEndAt`);
+  const claimed = await runTransaction(
+    endAtRef,
     (current: unknown) => {
-      if (!current || typeof current !== 'object') return undefined;
-      const obj = current as Record<string, unknown>;
-      const currentIdx = typeof obj.currentIndex === 'number' ? obj.currentIndex : 0;
-
-      if (obj.status !== 'question_end' || currentIdx !== room.currentIndex) {
-        return undefined;
-      }
-
-      const mode: RoomMode = obj.mode === 'multi' ? 'multi' : '1v1';
-      const isSuddenDeath = Boolean(obj.isSuddenDeath);
-      const questionIds = normalizeStringArray(obj.questionIds);
-      const rawSettings =
-        obj.settings && typeof obj.settings === 'object'
-          ? (obj.settings as Record<string, unknown>)
-          : {};
-      const totalQ =
-        typeof rawSettings.totalQuestions === 'number'
-          ? rawSettings.totalQuestions
-          : room.settings.totalQuestions;
-
-      const latestPlayers = parsePlayersMap(obj.players);
-      const { isTie, topScore } = determineRoomWinners({
-        ...room,
-        players: latestPlayers,
-      });
-
-      const nextIndex = currentIdx + 1;
-      const hasReserve = nextIndex < questionIds.length;
-
-      let shouldFinish = false;
-      let nextSuddenDeath = false;
-
-      if (isSuddenDeath) {
-        shouldFinish = true;
-      } else if (mode === '1v1') {
-        if (topScore >= ONE_V_ONE_WIN_SCORE) {
-          shouldFinish = true;
-        } else if (nextIndex >= totalQ || !hasReserve) {
-          if (isTie && hasReserve) {
-            nextSuddenDeath = true;
-          } else {
-            shouldFinish = true;
-          }
-        }
-      } else {
-        if (nextIndex >= totalQ || !hasReserve) {
-          if (isTie && hasReserve) {
-            nextSuddenDeath = true;
-          } else {
-            shouldFinish = true;
-          }
-        }
-      }
-
-      if (shouldFinish) {
-        return {
-          ...obj,
-          status: 'finished',
-          finishReason: 'normal',
-          currentBuzz: null,
-          multiBuzzes: null,
-          multiBuzzEndAt: null,
-          questionEndAt: null,
-        };
-      }
-
-      const rawPlayers =
-        obj.players && typeof obj.players === 'object'
-          ? (obj.players as Record<string, unknown>)
-          : {};
-      const nextPlayers: Record<string, unknown> = {};
-      for (const [uid, val] of Object.entries(rawPlayers)) {
-        if (val && typeof val === 'object') {
-          nextPlayers[uid] = {
-            ...(val as Record<string, unknown>),
-            lockedOutInCurrentQ: false,
-          };
-        }
-      }
-
-      return {
-        ...obj,
-        status: 'playing',
-        currentIndex: nextIndex,
-        isSuddenDeath: nextSuddenDeath,
-        questionStartedAt: serverTimestamp(),
-        questionElapsedOffset: 0,
-        questionEndAt: null,
-        roundOutcomeText: null,
-        currentBuzz: null,
-        multiBuzzes: null,
-        multiBuzzEndAt: null,
-        players: nextPlayers,
-      };
+      if (typeof current !== 'number' || current <= 0) return undefined;
+      return null;
     },
     { applyLocally: false },
   );
+  if (!claimed.committed) return;
+
+  try {
+    const playersSnap = await get(ref(rtdb, `rooms/${room.roomId}/players`));
+    const latestPlayers = parsePlayersMap(playersSnap.val());
+    const effectivePlayers =
+      Object.keys(latestPlayers).length > 0 ? latestPlayers : room.players;
+
+    const { isTie, topScore } = determineRoomWinners({
+      ...room,
+      players: effectivePlayers,
+    });
+    const nextIndex = room.currentIndex + 1;
+    const totalQ = room.settings.totalQuestions;
+    const hasReserve = nextIndex < room.questionIds.length;
+
+    let shouldFinish = false;
+    let nextSuddenDeath = false;
+
+    if (room.isSuddenDeath) {
+      shouldFinish = true;
+    } else if (room.mode === '1v1') {
+      if (topScore >= ONE_V_ONE_WIN_SCORE) {
+        shouldFinish = true;
+      } else if (nextIndex >= totalQ || !hasReserve) {
+        if (isTie && hasReserve) {
+          nextSuddenDeath = true;
+        } else {
+          shouldFinish = true;
+        }
+      }
+    } else {
+      if (nextIndex >= totalQ || !hasReserve) {
+        if (isTie && hasReserve) {
+          nextSuddenDeath = true;
+        } else {
+          shouldFinish = true;
+        }
+      }
+    }
+
+    if (shouldFinish) {
+      await update(ref(rtdb, `rooms/${room.roomId}`), {
+        status: 'finished',
+        finishReason: 'normal',
+        currentBuzz: null,
+        multiBuzzes: null,
+        multiBuzzEndAt: null,
+        questionEndAt: null,
+      });
+      return;
+    }
+
+    const updates: Record<string, unknown> = {
+      status: 'playing',
+      currentIndex: nextIndex,
+      isSuddenDeath: nextSuddenDeath,
+      questionStartedAt: serverTimestamp(),
+      questionElapsedOffset: 0,
+      questionEndAt: null,
+      roundOutcomeText: null,
+      currentBuzz: null,
+      multiBuzzes: null,
+      multiBuzzEndAt: null,
+    };
+    for (const uid of Object.keys(effectivePlayers)) {
+      updates[`players/${uid}/lockedOutInCurrentQ`] = false;
+    }
+    await update(ref(rtdb, `rooms/${room.roomId}`), updates);
+  } catch (error) {
+    await set(endAtRef, serverTimestamp()).catch(() => undefined);
+    throw error;
+  }
 }
 /**
 - 1v1で相手の切断が10秒継続した際の不戦勝確定
