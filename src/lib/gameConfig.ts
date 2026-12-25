@@ -3,7 +3,22 @@ import type { CpuSpeedId, ExamType, RankTier } from '../types/quiz';
 export const CORRECT_SCORE = 10;
 export const PENALTY_SCORE = -10;
 export const FIRST_BUZZ_MULTI_PENALTY_SCORE = -20;
-export const ONE_V_ONE_WIN_SCORE = 50;
+
+/** 先取点・失格ミス数のデフォルトおよびカスタマイズ範囲 */
+export const DEFAULT_WIN_SCORE = 60;
+export const DEFAULT_MAX_MISTAKES = 5;
+export const ONE_V_ONE_WIN_SCORE = DEFAULT_WIN_SCORE;
+export const ONE_V_ONE_MAX_MISTAKES = DEFAULT_MAX_MISTAKES;
+
+export const WIN_SCORE_PRESETS = [30, 60, 100] as const;
+export const MIN_WIN_SCORE = 10;
+export const MAX_WIN_SCORE = 300;
+
+/** 0 は「失格なし」を表す */
+export const MAX_MISTAKES_PRESETS = [3, 5, 0] as const;
+export const MIN_MAX_MISTAKES = 0;
+export const MAX_MAX_MISTAKES = 20;
+
 export const MATCH_START_COUNTDOWN_MS = 5000;
 
 /** 文字パネル枚数（4〜12で調整可能。デフォルトは2列×2段=4枚） */
@@ -22,14 +37,14 @@ export const WAIT_AFTER_FULL_TEXT_MS = 5000;
 /** 正解・解説を表示してから次の問題へ自動遷移する時間（ミリ秒） */
 export const ANSWER_DISPLAY_MS = 5000;
 
-export const ONE_V_ONE_MAX_QUESTIONS = 10;
+export const ONE_V_ONE_MAX_QUESTIONS = 60;
 
 /** 複数人ルームルール */
 export const MULTI_QUESTION_COUNTS = [5, 10] as const;
 export const MIN_MULTI_PLAYERS = 2;
 export const MAX_MULTI_PLAYERS = 50;
 
-/** PvE・任意出題数ルール */
+/** PvE・任意出題数ルール（既存互換用定数） */
 export const PVE_QUESTION_COUNTS = [5, 10] as const;
 export const PVE_DEFAULT_QUESTIONS = 5;
 export const MIN_CUSTOM_QUESTIONS = 1;
