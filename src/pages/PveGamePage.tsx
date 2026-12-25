@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   BuzzerAndPanel,
   type BuzzerPanelMode,
@@ -52,6 +52,14 @@ import type { BuzzLogEntry, CpuSpeedId, Question, RoundLog } from '../types/quiz
 type PveStage = 'setup' | 'playing' | 'finished';
 type RoundPhase = 'countdown' | 'reading' | 'my_answering' | 'cpu_answering' | 'answer_shown';
 type RuleValueMode = 'preset' | 'custom';
+
+interface PveAutoStartState {
+  autoStartFromMatchmaking?: boolean;
+  cpuSpeed?: CpuSpeedId;
+  winScore?: number;
+  maxMistakes?: number;
+  category?: string;
+}
 
 const CPU_ICON_ID = 'brain';
 
@@ -156,7 +164,14 @@ function resolvePveOutcome(
 export const PveGamePage: React.FC = () => {
   const { user, profile } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const { questions, categories, loading: questionsLoading } = useQuestions(true);
+
+  const autoStartState = (location.state as PveAutoStartState | null) ?? null;
+  const autoStartHandledRef = useRef<boolean>(false);
+  const [startedFromMatchmaking, setStartedFromMatchmaking] = useState<boolean>(
+    Boolean(autoStartState?.autoStartFromMatchmaking),
+  );
 
   // セットアップ設定
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
@@ -921,48 +936,105 @@ export const PveGamePage: React.FC = () => {
     handleMyFailure('timeout', '時間切れ');
   }, [handleMyFailure]);
 
+  const launchMatch = useCallback(
+    (params: {
+      category: string;
+      speed: CpuSpeedId;
+      winScore: number;
+      maxMistakes: number;
+    }) => {
+      soundManager.unlock();
+      const categoryFilter = params.category === 'ALL' ? [] : [params.category];
+      const filteredCount =
+        params.category === 'ALL'
+          ? questions.length
+          : questions.filter((q) => q.category === params.category).length;
+      if (filteredCount === 0) return false;
+
+      const picked = selectQuestionsForMatch(questions, categoryFilter, filteredCount, 0);
+      if (picked.length === 0) return false;
+
+      ratingAppliedForMatchRef.current = false;
+      setRatingResult(null);
+      setMatchQuestions(picked);
+      matchQuestionsRef.current = picked;
+
+      setActiveWinScore(params.winScore);
+      activeWinScoreRef.current = params.winScore;
+      setActiveMaxMistakes(params.maxMistakes);
+      activeMaxMistakesRef.current = params.maxMistakes;
+
+      myScoreRef.current = 0;
+      cpuScoreRef.current = 0;
+      myMistakesRef.current = 0;
+      cpuMistakesRef.current = 0;
+      setMyScore(0);
+      setCpuScore(0);
+      setMyMistakes(0);
+      setCpuMistakes(0);
+      setRoundLogs([]);
+      setStage('playing');
+      startRound(picked, 0, false, params.speed);
+      return true;
+    },
+    [questions, startRound],
+  );
+
   // 試合開始（セットアップまたは再戦から呼ばれる）
   const startMatch = useCallback(() => {
     if (requestedWinScore === null || requestedMaxMistakes === null) return;
-    soundManager.unlock();
-    const categoryFilter = selectedCategory === 'ALL' ? [] : [selectedCategory];
-    const filteredCount =
-      selectedCategory === 'ALL'
-        ? questions.length
-        : questions.filter((q) => q.category === selectedCategory).length;
-    if (filteredCount === 0) return;
+    launchMatch({
+      category: selectedCategory,
+      speed: cpuSpeed,
+      winScore: requestedWinScore,
+      maxMistakes: requestedMaxMistakes,
+    });
+  }, [cpuSpeed, launchMatch, requestedMaxMistakes, requestedWinScore, selectedCategory]);
 
-    const picked = selectQuestionsForMatch(questions, categoryFilter, filteredCount, 0);
-    if (picked.length === 0) return;
+  // ランダムマッチ30秒タイムアウトからの自動開始（研修医レベル・レート戦）
+  const isPendingAutoStart =
+    Boolean(autoStartState?.autoStartFromMatchmaking) &&
+    !autoStartHandledRef.current &&
+    stage === 'setup';
 
-    ratingAppliedForMatchRef.current = false;
-    setRatingResult(null);
-    setMatchQuestions(picked);
-    matchQuestionsRef.current = picked;
+  useEffect(() => {
+    if (!autoStartState?.autoStartFromMatchmaking) return;
+    if (autoStartHandledRef.current) return;
+    if (!user || !profile || questionsLoading) return;
 
-    setActiveWinScore(requestedWinScore);
-    activeWinScoreRef.current = requestedWinScore;
-    setActiveMaxMistakes(requestedMaxMistakes);
-    activeMaxMistakesRef.current = requestedMaxMistakes;
+    autoStartHandledRef.current = true;
+    const targetSpeed: CpuSpeedId = autoStartState.cpuSpeed ?? 'normal';
+    const targetCategory = autoStartState.category ?? 'ALL';
+    const targetWinScore = autoStartState.winScore ?? DEFAULT_WIN_SCORE;
+    const targetMaxMistakes = autoStartState.maxMistakes ?? DEFAULT_MAX_MISTAKES;
 
-    myScoreRef.current = 0;
-    cpuScoreRef.current = 0;
-    myMistakesRef.current = 0;
-    cpuMistakesRef.current = 0;
-    setMyScore(0);
-    setCpuScore(0);
-    setMyMistakes(0);
-    setCpuMistakes(0);
-    setRoundLogs([]);
-    setStage('playing');
-    startRound(picked, 0, false, cpuSpeed);
+    setSelectedCategory(targetCategory);
+    setCpuSpeed(targetSpeed);
+    setWinScoreMode('preset');
+    setPresetWinScore(targetWinScore);
+    setMaxMistakesMode('preset');
+    setPresetMaxMistakes(targetMaxMistakes);
+    setStartedFromMatchmaking(true);
+
+    // ルートstateを消してリロード時の再発動を防ぐ
+    navigate('/pve', { replace: true, state: null });
+
+    if (questions.length > 0) {
+      launchMatch({
+        category: targetCategory,
+        speed: targetSpeed,
+        winScore: targetWinScore,
+        maxMistakes: targetMaxMistakes,
+      });
+    }
   }, [
-    cpuSpeed,
-    questions,
-    requestedMaxMistakes,
-    requestedWinScore,
-    selectedCategory,
-    startRound,
+    autoStartState,
+    launchMatch,
+    navigate,
+    profile,
+    questions.length,
+    questionsLoading,
+    user,
   ]);
 
   const adjustCustomWinScore = (delta: number) => {
@@ -986,6 +1058,17 @@ export const PveGamePage: React.FC = () => {
   }, [matchQuestions]);
 
   if (!user || !profile) return null;
+
+  if (isPendingAutoStart) {
+    return (
+      <AppFrame bodyClassName="items-center justify-center p-6 text-center">
+        <div className="h-9 w-9 animate-spin rounded-full border-4 border-brand-200 border-t-brand-600" />
+        <p className="mt-3 text-xs font-bold text-slate-600">
+          CPU（{CPU_SPEED_PROFILES[autoStartState?.cpuSpeed ?? 'normal'].label}・レート戦）との対戦を準備中...
+        </p>
+      </AppFrame>
+    );
+  }
 
   const cpuName = `CPU（${cpuProfile.label}）`;
   const activeRuleLabel = formatRuleLabel(activeWinScore, activeMaxMistakes);
@@ -1279,7 +1362,10 @@ export const PveGamePage: React.FC = () => {
             requestedWinScore === null ||
             requestedMaxMistakes === null
           }
-          onClick={startMatch}
+          onClick={() => {
+            setStartedFromMatchmaking(false);
+            startMatch();
+          }}
           className="quiz-tap mt-auto rounded-2xl bg-amber-400 py-4 text-lg font-black text-amber-950 shadow-buzzer transition active:translate-y-0.5 disabled:opacity-50"
         >
           {questionsLoading ? '問題データ読み込み中...' : '対戦スタート！'}
@@ -1314,7 +1400,11 @@ export const PveGamePage: React.FC = () => {
     return (
       <AppFrame header={header}>
         <ResultSummary
-          modeLabel={`ひとりで練習・${cpuName}・${activeRuleLabel}${cpuProfile.rated ? `（R${cpuProfile.virtualRating}）` : ''}`}
+          modeLabel={
+            startedFromMatchmaking
+              ? `ランダムマッチ・${cpuName}・${activeRuleLabel}${cpuProfile.rated ? `（R${cpuProfile.virtualRating}）` : ''}`
+              : `ひとりで練習・${cpuName}・${activeRuleLabel}${cpuProfile.rated ? `（R${cpuProfile.virtualRating}）` : ''}`
+          }
           headline={resolved.headline}
           subHeadline={resolved.subHeadline}
           outcomeType={resolved.outcomeType}
@@ -1410,6 +1500,7 @@ export const PveGamePage: React.FC = () => {
         onClick={() => {
           clearAllTimers();
           setStartCountdownSec(null);
+          setStartedFromMatchmaking(false);
           setStage('setup');
         }}
         className="quiz-tap rounded-lg bg-white/15 px-2.5 py-1 text-xs font-bold text-white active:bg-white/25"
@@ -1417,7 +1508,11 @@ export const PveGamePage: React.FC = () => {
         終了
       </button>
       <span className="truncate px-2 text-xs font-black tracking-wide">
-        {cpuProfile.rated ? `ひとりで対戦（${cpuProfile.label}）` : 'ひとりで練習（医学生）'}
+        {startedFromMatchmaking
+          ? `ランダムマッチ（${cpuProfile.label}CPU）`
+          : cpuProfile.rated
+            ? `ひとりで対戦（${cpuProfile.label}）`
+            : 'ひとりで練習（医学生）'}
       </span>
       <MuteToggleButton className="h-8 w-8 bg-white/15 text-white active:bg-white/25" />
     </header>
