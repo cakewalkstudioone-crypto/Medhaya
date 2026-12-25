@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { splitQuestionWithTrigger } from '../../lib/panelGenerator';
 import type { Question } from '../../types/quiz';
 
@@ -6,6 +6,8 @@ export type QuestionFeedbackOverlay = {
   type: 'correct' | 'wrong' | 'timeout' | 'through';
   label: string;
 } | null;
+
+export const BUZZ_FLASH_EVENT = 'medhaya:buzz-flash';
 
 interface QuestionCardProps {
   question: Question;
@@ -38,6 +40,37 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
   overlay,
   throughRemainingSec,
 }) => {
+  const [buzzFlashSeq, setBuzzFlashSeq] = useState<number>(0);
+  const lastFlashAtRef = useRef<number>(0);
+  const prevPausedRef = useRef<boolean>(isPausedByBuzz);
+
+  const triggerBuzzFlash = () => {
+    const now = performance.now();
+    if (now - lastFlashAtRef.current < 220) return;
+    lastFlashAtRef.current = now;
+    setBuzzFlashSeq((prev) => prev + 1);
+  };
+
+  // 早押しボタンの onPointerDown から即座に届くローカル衝撃イベントを受信
+  useEffect(() => {
+    const handleFlashEvent = () => triggerBuzzFlash();
+    window.addEventListener(BUZZ_FLASH_EVENT, handleFlashEvent);
+    return () => window.removeEventListener(BUZZ_FLASH_EVENT, handleFlashEvent);
+  }, []);
+
+  // 他プレイヤーやCPUが押して停止した瞬間も軽く枠を発光
+  useEffect(() => {
+    if (!prevPausedRef.current && isPausedByBuzz) {
+      triggerBuzzFlash();
+    }
+    prevPausedRef.current = isPausedByBuzz;
+  }, [isPausedByBuzz]);
+
+  // 問題切替時にフラッシュ状態をリセット
+  useEffect(() => {
+    setBuzzFlashSeq(0);
+  }, [question.id, questionNumber]);
+
   const allChars = Array.from(question.question);
   const clampedCount = Math.min(allChars.length, Math.max(0, visibleCharCount));
   const displayedText = showAnswer ? question.question : allChars.slice(0, clampedCount).join('');
@@ -48,9 +81,29 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
     : null;
 
   return (
-    <section className="relative flex flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
+    <section
+      key={`card-shock-${buzzFlashSeq > 0 ? 'on' : 'off'}`}
+      className={`relative flex flex-col overflow-hidden rounded-2xl border bg-white p-4 shadow-card transition-colors ${
+        showAnswer
+          ? 'min-h-[224px] flex-1 border-slate-200'
+          : 'h-[224px] shrink-0 sm:h-[244px]'
+      } ${
+        isPausedByBuzz && !showAnswer
+          ? 'border-amber-400'
+          : 'border-slate-200'
+      } ${buzzFlashSeq > 0 ? 'animate-quiz-card-shock' : ''}`}
+    >
+      {/* 早押し瞬間の極短フラッシュ（110ms以内） */}
+      {buzzFlashSeq > 0 && (
+        <div
+          key={`flash-${buzzFlashSeq}`}
+          aria-hidden="true"
+          className="animate-quiz-buzz-flash pointer-events-none absolute inset-0 z-10 bg-gradient-to-br from-amber-200/75 via-white/55 to-sky-200/60"
+        />
+      )}
+
       {/* 上部バッジ行 */}
-      <div className="flex items-center justify-between gap-2">
+      <div className="relative z-[1] flex items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span
             className={`rounded-md px-2.5 py-0.5 text-xs font-black tabular-nums ${
@@ -81,9 +134,9 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
         )}
       </div>
 
-      {/* 問題文エリア（大きく見やすく表示） */}
-      <div className="mt-3.5 flex-1 overflow-y-auto">
-        <p className="text-[21px] font-black leading-[1.65] tracking-[0.01em] text-slate-900">
+      {/* 問題文エリア（出題中は高さ完全固定＋内部スクロールで下部ボタン座標を1pxも動かさない） */}
+      <div className="relative z-[1] mt-3 flex-1 overflow-y-auto pr-0.5">
+        <p className="text-[20px] font-black leading-[1.62] tracking-[0.01em] text-slate-900 sm:text-[21px]">
           {showAnswer && triggerSeg?.found ? (
             <>
               {triggerSeg.before}
@@ -105,7 +158,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
 
       {/* ラウンド終了後：正解・解説表示 */}
       {showAnswer && (
-        <div className="mt-3 rounded-xl border border-brand-100 bg-brand-50/75 p-3.5">
+        <div className="relative z-[1] mt-3 rounded-xl border border-brand-100 bg-brand-50/75 p-3.5">
           {roundOutcomeText && (
             <p className="mb-1 text-xs font-black text-brand-700">{roundOutcomeText}</p>
           )}
