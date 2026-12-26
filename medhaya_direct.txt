@@ -29,11 +29,13 @@ medhaya/
 │   │   ├── csvFormatter.ts                  # (Step 4) RFC4180準拠CSV 1行生成・エスケープ
 │   │   ├── elo.ts                           # (Step 5) Eloレーティング計算
 │   │   ├── firebase.ts                      # (Step 1) Firebase初期化・未設定ガード・databaseURL検証
+│   │   ├── followService.ts
 │   │   ├── gameConfig.ts                    # (Step 1) 時間・点数・Elo・ランク・CPU速度などの定数
 │   │   ├── jstDate.ts                       # (Step 2) Asia/Tokyo基準の日付・連続ログイン計算
 │   │   ├── matchmakingService.ts            # (Step 5) RTDBマッチングキュー・競合防止ペアリング
 │   │   ├── mistakes.ts                      # (Step 4) 間違い履歴upsert・絞り込み・克服/削除
 │   │   ├── panelGenerator.ts                # (Step 1) trap_answers優先パネル生成・入力判定・ハイライト分割
+│   │   ├── presenceService.ts
 │   │   ├── proposals.ts                     # (Step 4) 問題提案保存・管理者承認/却下
 │   │   ├── pveEngine.ts                     # (Step 3) CPU反応位置・誤答確率シミュレーション
 │   │   ├── questionLoader.ts                # (Step 1) 直接fetch・localStorageキャッシュ・フォールバック
@@ -61,6 +63,9 @@ medhaya/
 │   │   │   └── BottomNav.tsx                # (Step 2) ホーム/間違い履歴/問題提案/プロフィール
 │   │   ├── mistakes/
 │   │   │   └── RevengeModal.tsx             # (Step 4) 文字パネル式 単問リベンジ復習モーダル
+│   │   ├── social/
+│   │   │   ├── FollowListModal.tsx
+│   │   │   └── InviteToastBanner.tsx 
 │   │   └── FirebaseUnconfiguredScreen.tsx   # (Step 1) Firebase未設定時の日本語案内画面
 │   ├── pages/
 │   │   ├── AdminProposalsPage.tsx           # (Step 4) #/admin/proposals
@@ -76,7 +81,8 @@ medhaya/
 │   │   ├── ResetPasswordPage.tsx            # (Step 2) #/reset-password
 │   │   ├── RevengeStreakPage.tsx
 │   │   ├── RoomLobbyPage.tsx                # (Step 5) #/room/:roomId
-│   │   └── SignupPage.tsx                   # (Step 2) #/signup
+│   │   ├── SignupPage.tsx                   # (Step 2) #/signup
+│   │   └── UserProfilePage.tsx                   
 │   ├── App.tsx                              # (Step 1: 動作検証シェル → Step 2以降: ルーティング統合)
 │   ├── index.css                            # (Step 1) Tailwind CSS・基本ユーティリティ
 │   ├── main.tsx                             # (Step 1) HashRouterマウント
